@@ -5,6 +5,7 @@ import email.utils
 import mimetypes
 import re
 import ssl
+import sys
 import time
 import unicodedata
 from collections.abc import Callable, Iterator, Sequence
@@ -906,7 +907,9 @@ async def _best_effort_imap_logout(imap: Any) -> None:
     """Close an IMAP session without replacing mutation evidence with cleanup failure."""
     pool = pooled_imap(imap)
     if pool is not None:
-        await pool.release(imap, discard=False)
+        # Called from finally, where an interrupted command may still be pending.
+        interrupted = isinstance(sys.exception(), (asyncio.CancelledError, TimeoutError, aioimaplib.CommandTimeout))
+        await pool.release(imap, discard=interrupted)
         return
     if imap_was_pooled(imap):
         # Already returned to the pool by a previous release; do not LOGOUT.
@@ -1711,7 +1714,10 @@ class EmailClient:
 
     @staticmethod
     async def _abort_imap_connection(imap: aioimaplib.IMAP4_SSL | aioimaplib.IMAP4) -> None:
-        """Close a connection that failed before ownership reached a caller."""
+        """Close a failed setup or interrupted operation and release any pool lease."""
+        pool = pooled_imap(imap)
+        if pool is not None:
+            pool.discard_sync(imap)
         protocol = imap.protocol
         if protocol is not None and protocol.transport is not None:
             with suppress(Exception):

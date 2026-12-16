@@ -33,6 +33,10 @@ before release.
 | agent integration and safe setup handoff           | 11                     | Codex/Claude Code install fixtures, scenario, drift, and no-secret tests                        |
 | release artifacts and container delivery           | 12                     | exact source/version, restricted image, raw stdio, multi-platform, and publication gates        |
 
+For spec 03, `tests/test_connection_pool.py` exercises IMAP timeout recovery,
+socket disposal and waiter progress in `connection_pool.py` and
+`emails/classic.py`. See `docs/configuration.md` and `docs/troubleshooting.md`.
+
 ### Attachment retrieval interoperability gate
 
 Spec 06 attachment-root selection and export semantics are implemented in

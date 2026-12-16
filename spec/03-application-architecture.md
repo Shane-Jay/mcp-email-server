@@ -240,6 +240,11 @@ Public adapters sanitize and bound messages. Cancellation is checked before effe
 independent targets. Once an effect begins, the service preserves available
 protocol evidence and reports unknown when cancellation prevents certainty.
 
+Pooled IMAP checkout must bound health checks, connection setup, login, and
+graceful logout within the enclosing deadline. An interrupted session must
+be evicted and the endpoint lock released without waiting for another command.
+Replacement during checkout must never replay a mail operation.
+
 ## Acceptance Criteria
 
 1. Architecture/import tests prevent interface frameworks and infrastructure

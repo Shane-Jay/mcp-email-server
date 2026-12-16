@@ -19,6 +19,12 @@ from typing import Any, TypeVar
 
 from mcp_email_server.log import logger
 
+# Leave time for the requested command within the default 60s provider deadline.
+_IMAP_NOOP_SECONDS = 5.0
+_IMAP_LOGOUT_SECONDS = 3.0
+_IMAP_CONNECT_SECONDS = 20.0
+_IMAP_LOGIN_SECONDS = 20.0
+
 _FALSE_VALUES = {"0", "false", "no", "off"}
 ClientT = TypeVar("ClientT")
 ConnectImap = Callable[[], Awaitable[Any]]
@@ -93,7 +99,8 @@ class ImapConnectionPool:
         if protocol is None:
             return False
         try:
-            response = await imap.noop()
+            async with asyncio.timeout(_IMAP_NOOP_SECONDS):
+                response = await imap.noop()
         except Exception:
             return False
         status = getattr(response, "result", None)
@@ -113,20 +120,31 @@ class ImapConnectionPool:
         lock = self._lock_for(key)
         await lock.acquire()
         try:
-            slot = self._slots.get(key)
+            # Evict before awaiting network I/O so cancellation cannot leave
+            # the next borrower probing or logging out the same stale socket.
+            slot = self._slots.pop(key, None)
             now = time.monotonic()
             if slot is not None:
-                idle = now - slot.last_used
-                if idle <= self.idle_timeout_seconds and await self._health_ok(slot.imap):
-                    self._mark_owned(slot.imap, key)
-                    return slot.imap
-                await self._silent_close(slot.imap)
-                self._slots.pop(key, None)
-            imap = await connect()
+                if now - slot.last_used > self.idle_timeout_seconds:
+                    await self._silent_close(slot.imap)
+                else:
+                    try:
+                        healthy = await self._health_ok(slot.imap)
+                    except BaseException:
+                        self._close_transport(slot.imap)
+                        raise
+                    if healthy:
+                        self._mark_owned(slot.imap, key)
+                        self._slots[key] = slot
+                        return slot.imap
+                    self._close_transport(slot.imap)
+            async with asyncio.timeout(_IMAP_CONNECT_SECONDS):
+                imap = await connect()
             try:
-                await login(imap)
+                async with asyncio.timeout(_IMAP_LOGIN_SECONDS):
+                    await login(imap)
             except BaseException:
-                await self._silent_close(imap)
+                self._close_transport(imap)
                 raise
             self._mark_owned(imap, key)
             self._slots[key] = _ImapSlot(imap=imap, last_used=now, lock=lock)
@@ -154,8 +172,7 @@ class ImapConnectionPool:
             if discard or key is None or protocol_dead:
                 if isinstance(key, str):
                     self._slots.pop(key, None)
-                await self._silent_close(imap)
-                imap._mcp_from_pool = False
+                self._close_transport(imap)
                 return
             slot = self._slots.get(key)
             if slot is None or slot.imap is not imap:
@@ -188,13 +205,21 @@ class ImapConnectionPool:
             if slot.lock.locked():
                 slot.lock.release()
 
-    @staticmethod
-    async def _silent_close(imap: Any) -> None:
+    @classmethod
+    async def _silent_close(cls, imap: Any) -> None:
         try:
             if getattr(imap, "protocol", None) is not None:
-                await imap.logout()
+                async with asyncio.timeout(_IMAP_LOGOUT_SECONDS):
+                    await imap.logout()
         except Exception:
             logger.debug("IMAP pool logout failed")
+        finally:
+            cls._close_transport(imap)
+
+    @staticmethod
+    def _close_transport(imap: Any) -> None:
+        """Discard without issuing another command on an uncertain session."""
+        imap._mcp_authenticated = False
         protocol = getattr(imap, "protocol", None)
         if protocol is not None:
             transport = getattr(protocol, "transport", None)

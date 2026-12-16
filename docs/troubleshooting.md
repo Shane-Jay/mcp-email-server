@@ -258,6 +258,15 @@ mcp-email-server account remove work \
 The operation is a soft removal. Its normalized-name tombstone permanently
 reserves that name in this delivery; it cannot be reused.
 
+## Repeated IMAP timeouts after idle periods
+
+If `provider request timed out` recurs after long idle periods, temporarily set
+`MCP_EMAIL_SERVER_IMAP_POOL=false` and restart the server to compare fresh
+connections. This increases login frequency. The idle setting controls reuse
+at checkout, not a background timer. A timeout can also occur during connection
+setup or a mailbox command. Check provider and network availability if fresh
+connections time out too.
+
 ## Metadata index warnings or `query_too_broad`
 
 In legacy mode, an owner, permission, symlink, busy, corrupt, or unsupported

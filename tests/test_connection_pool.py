@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from mcp_email_server import connection_pool
 from mcp_email_server.connection_pool import ImapConnectionPool, close_connection_pools, endpoint_key, get_imap_pool
+from mcp_email_server.emails import classic
 
 
 class FakeImap:
@@ -119,3 +122,99 @@ async def test_close_connection_pools_is_idempotent(monkeypatch: pytest.MonkeyPa
     assert pool is not None
     await close_connection_pools()
     await close_connection_pools()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["noop", "logout", "login", "list"])
+async def test_cancelled_imap_operation_evicts_socket_and_unblocks_waiter(phase, monkeypatch):
+    pool = ImapConnectionPool(idle_timeout_seconds=0 if phase == "logout" else 60)
+    first = FakeImap()
+    close = first.protocol.transport.close = Mock()
+    fresh = FakeImap()
+    connect = AsyncMock(side_effect=[first, fresh])
+    login = AsyncMock()
+    started = asyncio.Event()
+
+    async def stall(*args):
+        started.set()
+        await asyncio.Event().wait()
+
+    async def acquire():
+        return await pool.acquire("acct", connect=connect, login=login)
+
+    operation = acquire
+    if phase == "login":
+        login.side_effect = stall
+    elif phase == "list":
+        server = SimpleNamespace(
+            user_name="user@example.test", password=Mock(), use_ssl=True, start_ssl=False, verify_ssl=True
+        )
+        client = classic.EmailClient(server)
+        monkeypatch.setattr(client, "_connect_imap", acquire)
+        monkeypatch.setattr(classic, "_send_imap_id", AsyncMock())
+        first.list = stall
+        operation = client.list_mailboxes
+    else:
+        await pool.release(await acquire())
+        setattr(first, phase, stall)
+
+    async with asyncio.timeout(2):
+        task = asyncio.create_task(operation())
+        await started.wait()
+        waiter = asyncio.create_task(acquire())
+        await asyncio.sleep(0)
+        assert not waiter.done()
+        login.side_effect = None
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert await waiter is fresh
+        close.assert_called_once()
+        await pool.release(fresh, discard=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["noop", "logout", "connect", "login"])
+async def test_pool_phase_timeout_allows_fresh_connection(phase, monkeypatch):
+    monkeypatch.setattr(connection_pool, f"_IMAP_{phase.upper()}_SECONDS", 0)
+    pool = ImapConnectionPool(idle_timeout_seconds=0 if phase == "logout" else 60)
+    first = FakeImap()
+    close = first.protocol.transport.close = Mock()
+    login = AsyncMock()
+    fresh = FakeImap()
+
+    async def stall(*args):
+        await asyncio.Event().wait()
+
+    async with asyncio.timeout(2):
+        if phase in ("noop", "logout"):
+            await pool.release(await pool.acquire("acct", connect=AsyncMock(return_value=first), login=login))
+            setattr(first, phase, stall)
+        else:
+            with pytest.raises(TimeoutError):
+                await pool.acquire(
+                    "acct",
+                    connect=stall if phase == "connect" else AsyncMock(return_value=first),
+                    login=stall if phase == "login" else login,
+                )
+        assert await pool.acquire("acct", connect=AsyncMock(return_value=fresh), login=login) is fresh
+        if phase != "connect":
+            close.assert_called_once()
+        await pool.release(fresh, discard=True)
+
+
+@pytest.mark.asyncio
+async def test_abort_after_checkout_releases_endpoint():
+    pool = ImapConnectionPool()
+    first = FakeImap()
+    first._client_task = None
+    close = first.protocol.transport.close = Mock()
+    fresh = FakeImap()
+    connect = AsyncMock(side_effect=[first, fresh])
+    login = AsyncMock()
+    async with asyncio.timeout(2):
+        await pool.acquire("acct", connect=connect, login=login)
+        await classic.EmailClient._abort_imap_connection(first)
+        close.assert_called_once()
+        assert await pool.acquire("acct", connect=connect, login=login) is fresh
+        await pool.release(fresh, discard=True)

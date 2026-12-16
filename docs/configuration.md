@@ -886,6 +886,13 @@ values are treated as false. Do not add surrounding whitespace to these values.
 | `MCP_EMAIL_SERVER_METADATA_HEADER_BUDGET_BYTES`     | `4194304`                                | Aggregate raw-header budget. 65536 through 67108864 bytes. A refresh applies it to each UID batch; a filtered metadata query applies it once.                                                                     |
 | `MCP_EMAIL_SERVER_METADATA_REFRESH_BATCH_SIZE`      | `100`                                    | Newest-first UID count for one refresh batch, from 1 to 1000. The batch is also capped so maximum-size headers cannot exceed the header budget.                                                                   |
 
+With `MCP_EMAIL_SERVER_IMAP_POOL=true`, the next checkout checks idle age.
+An expired session gets up to 3 seconds for LOGOUT. Otherwise NOOP gets
+5 seconds. A failed check drops the socket and opens a fresh session.
+Connection setup (including greeting and STARTTLS) and login (including IMAP ID)
+each have a 20-second limit. Shorter enclosing deadlines still apply.
+These limits do not change the timeout for mailbox commands.
+
 `MCP_EMAIL_SERVER_IMAP_NON_ASCII_SEARCH` is read when a search runs. It is not
 copied onto an environment-created account. A legacy `[[emails]]` entry can set
 `imap_non_ascii_search = "literal"`, `"quoted"`, or `"auto"` to override it for
