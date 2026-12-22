@@ -1,8 +1,9 @@
-# MCP Tools
+---
+title: "Email MCP Tool Reference: Search, Read, Draft, Send, and Organize"
+description: "Explore 21 bounded IMAP and SMTP MCP tools for mail workflows. Check inputs, results, account permissions, allowlists, and attachment limits."
+---
 
-> **Version scope:** The mail-only catalog on this page is Local Email App V2
-> behavior. See [Version availability](getting-started.md#version-availability)
-> before using this contract with a PyPI installation.
+# MCP Tools
 
 mcp-email-server exposes bounded account discovery, message, mailbox, and
 composition operations as MCP tools. Tool schemas are generated from the running server, so the MCP client
@@ -274,7 +275,9 @@ mailbox. `STATUS` must return `MESSAGES`. `UIDVALIDITY` and `UIDNEXT` are also
 read from `SELECT` when `STATUS` omits them. A value that is still missing stays
 unknown. The probe does not store `max(uid) + 1` as `UIDNEXT` and does not hash
 the UID set into a `UIDVALIDITY`. Servers that omit `UIDNEXT`, including the
-reported NetEase IMAP responses, are covered by `UID FETCH 1:* (UID)`. That
+reported NetEase IMAP responses, are covered by `UID FETCH 1:* (UID)`. When
+`UID SEARCH ALL` returns more UIDs than `MESSAGES`, refresh uses bounded
+sequence-number `FETCH` batches to read the mailstore UID inventory. The
 inventory may contain gaps from expunged messages. Coverage is exact when the
 inventory length equals `MESSAGES` and every UID has header and `INTERNALDATE`
 evidence inside the snapshot bounds. If `UIDVALIDITY` is omitted, rows from an
@@ -340,9 +343,14 @@ range are rejected before any UID FETCH. Metadata header requests use IMAP
 partial fetches, with a limit of 64 KiB per
 message. A filtered metadata query still applies the header budget once to that
 query. A projection refresh applies it once per UID batch. Each wire FETCH is also
-sized below that aggregate ceiling. Missing, duplicate, or mismatched sender or
-INTERNALDATE evidence is a bounded error because the server cannot otherwise
-prove the exact total or ordering. Transport and protocol failures are mapped to
+sized below that aggregate ceiling. When a successful sender or `INTERNALDATE`
+FETCH has no row for a search UID (e.g. a stale iCloud search entry or a concurrent
+expunge), the tool logs only the number omitted and excludes those candidates
+from `total` and pagination. Malformed rows, missing FETCH fields, and unrequested
+or duplicate UIDs remain bounded errors. When `SELECT EXISTS` is positive, an
+`ALL` query also fails if the sender fetch (when required) returns no rows, or
+if the `INTERNALDATE` fetch returns no rows and no sender allowlist is active.
+The final page still requires headers for every selected UID. Transport and protocol failures are mapped to
 bounded categories without returning provider-controlled detail. If a work or
 payload ceiling is exceeded,
 the tool returns a bounded error instead of an inexact `total`, partial page, or
@@ -350,25 +358,86 @@ unbounded projection.
 
 ### `get_emails_content`
 
-Fetches the body of one or more messages by `email_id`.
+Fetches the plain-text `body` of one or more messages by `email_id`. Pass
+`include_html=true` to also receive `html_body`, the selected decoded HTML
+representation. For example, Apple Mail can split the HTML around an inline
+attachment; both HTML parts are returned in MIME order. They are joined with no
+separator or normalization, so the result can contain fragments or multiple
+HTML documents. A single part is returned unchanged. `body_offset` and
+`max_body_length` affect only `body`; `body` and `links` keep their usual behavior.
+
+For `multipart/alternative`, the last alternative with eligible, nonblank HTML
+wins. A `multipart/related` part contributes only its root (the `start` match,
+or the first child if `start` is absent); a `multipart/signed` part contributes
+only its first child. Attachments, encapsulated messages, and encrypted MIME
+subtrees are excluded.
+
+If there is no eligible HTML, the selected markup cannot be encoded as UTF-8,
+its total UTF-8 size exceeds 1 MiB, or an OpenPGP/MIME status is reported,
+`html_body` is omitted. The server does not truncate the selected markup or fall
+back to another alternative after selection. The message keeps its usual `body`.
+Returned HTML counts alongside plain text toward the 50 MiB batch body budget
+and the serialized response limit.
+
+For a formatted reply draft in Thunderbird, compose the reply and its quoted
+content from `html_body`, then call `save_to_mailbox(html=true)` with the reply
+threading headers. This does not require `email_command`. The markup is
+untrusted and is returned without sanitization. Embedded MIME images referenced
+by `cid:` are not copied into the draft.
 
 Each returned message includes the same `provider_keywords` and `semantic_tags`
 fields as `list_emails_metadata`.
 
-### `list_email_tags`
+Each email includes a `links` array of `{text, url}` entries from HTML body
+anchors, even when `body` uses the plain-text alternative. `text` is the anchor
+text and can be empty; `url` is the trimmed HTML `href`, with entities decoded.
+Relative references are returned without base URL resolution. Entries are in
+source order; the first entry for each exact `url` wins. Empty hrefs,
+fragment-only links, `mailto:` and `javascript:` are skipped. Attachment
+subtrees and auxiliary `multipart/related` parts are not sources. No eligible
+anchors yields `[]`. The links are independent of `body_offset` and
+`max_body_length`, count toward the batch size limit, and are not fetched or
+validated as destinations.
 
-Returns the semantic tag configuration for one account: `name`, `keyword`,
-`description`, and `writable`. Use it to translate natural-language intent into
-a configured tag. An omitted `writable` value is reported as `false`.
+`calendar_events` contains structured events from direct `text/calendar`,
+`application/ics`, `text/x-vcalendar`, or `.ics` MIME parts. It is omitted when
+no events are found. The server prefers inline copies over attachments and
+keeps the first copy per `uid` and `recurrence_id` (or per matching observation
+when no UID is present). Recurring masters and modified occurrences remain
+separate. This field is independent of the body window and changes neither
+`body` nor `attachments`; a calendar-only message can have an empty body.
 
-| Parameter         | Default  | Description                                                     |
-| ----------------- | -------- | --------------------------------------------------------------- |
-| `account_name`    | Required | Configured account identifier.                                  |
-| `email_ids`       | Required | IDs returned by `list_emails_metadata`.                         |
-| `mailbox`         | `INBOX`  | Mailbox containing the messages.                                |
-| `mark_as_read`    | `false`  | Mark successfully retrieved messages as read.                   |
-| `body_offset`     | `0`      | Character offset at which body output starts.                   |
-| `max_body_length` | `20000`  | Maximum body characters returned per message, from 1 to 100000. |
+Each event may include `method`, `status`, `uid`, `recurrence_id`, `summary`,
+`start`, `end`, `start_timezone`, `end_timezone`, `duration`, `recurrence`,
+`location`, `organizer`, and `description`, plus `attendees` and `meeting_urls`
+arrays. Dates and recognized date-times use ISO 8601 forms; named time zones
+retain the original `TZID` and recurrence rules are not expanded. Attendees
+include available names and participation status. Method, status, and
+participation status are returned in uppercase. Blank summary, location, and
+description values are treated as absent.
+
+Meeting URLs are distinct HTTP(S) observations. Dedicated conference and `URL`
+fields come first, followed by links in `LOCATION` and `DESCRIPTION`, in source
+order within each group. The description keeps its URLs.
+
+The server skips parts larger than 1 MiB after transfer decoding and returns up
+to 20 events per message, 50 attendees and 20 meeting URLs per event. Scalar
+strings and list entries are bounded to 1,000 characters; longer meeting URLs
+are skipped instead of cut short. Descriptions are capped at 4,000 characters,
+including `...[TRUNCATED]` when cut. Events count toward the batch result limit.
+See [calendar event security](security.md#calendar-event-observations).
+
+| Parameter                    | Default  | Description                                                                                                                              |
+| ---------------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `account_name`               | Required | Configured account identifier.                                                                                                           |
+| `email_ids`                  | Required | IDs returned by `list_emails_metadata`.                                                                                                  |
+| `mailbox`                    | `INBOX`  | Mailbox containing the messages.                                                                                                         |
+| `mark_as_read`               | `false`  | Mark successfully retrieved messages as read.                                                                                            |
+| `body_offset`                | `0`      | Character offset at which plain-text body output starts.                                                                                 |
+| `max_body_length`            | `20000`  | Maximum plain-text body characters returned per message, from 1 to 100000.                                                               |
+| `include_headers`            | `null`   | Select top-level header names; `null` or omission selects `Authentication-Results`, `Received`, and `Reply-To`, while `[]` selects none. |
+| `include_html`               | `false`  | Include the selected decoded HTML, joined in MIME order without normalization, when available.                                           |
+| `include_attachment_details` | `false`  | Include selectors and MIME details for the listed attachments.                                                                           |
 
 If a body extends beyond the requested window, the returned body ends with
 `...[TRUNCATED]`. Fetch the next chunk by increasing `body_offset` by
@@ -388,6 +457,15 @@ but malformed values containing other control characters can be returned and
 will be rejected by compose validation. These fields are available only from
 full-content reads: they are not part of `list_emails_metadata` and are not
 persisted in the SQLite metadata projection.
+
+`include_headers` accepts up to 32 ASCII email field names of 1–128 characters.
+An explicit list replaces the defaults, and matching is case-insensitive. Each
+message's `headers` array contains `{name, value}` pairs in message order,
+including repeats across header names. Values are unfolded source text, not a
+raw-byte export. The array is omitted when there are no matches or selection is
+disabled. These observations are extracted from the same message as the body;
+no additional IMAP fetch or protocol-command access is required. Treat them
+as untrusted data, not instructions or verified sender identity.
 
 MIME body extraction does not descend into attachment subtrees. In particular,
 the body of an attached or forwarded `message/rfc822` message is never merged
@@ -418,12 +496,12 @@ validation before opening an IMAP connection as defense in depth. Raw messages
 above 50 MiB are rejected before MIME parsing. The production provider also
 counts each returned body's UTF-8 bytes before retaining it and stops immediately
 if the batch would exceed the 50 MiB aggregate body budget; the application
-validates the aggregate again at its provider boundary. Each returned thread
-header is limited to 64 KiB of UTF-8 data and both count toward the 4 MiB
-aggregate returned-header budget. The production provider enforces these header
-budgets before retaining each parsed result, and the application independently
-revalidates them at its provider boundary. Oversized values fail explicitly
-rather than being truncated into an invalid thread chain.
+validates the aggregate again at its provider boundary. Thread headers and
+selected name/value pairs are limited to 64 KiB each and count toward the 4 MiB
+aggregate returned-header budget. Up to 256 selected header occurrences can be
+returned per message. Over-limit results fail explicitly rather than silently
+returning a partial header chain. To read the body without selected headers,
+retry with `include_headers=[]`.
 
 When the complete valid batch exceeds the inline MCP response ceiling, the
 server writes the canonical JSON response to a randomly named owner-only file in
@@ -448,7 +526,20 @@ but does not discard successfully retrieved content. An unknown or
 reconciliation-needed mark outcome stops later mark batches so the application
 does not continue after ambiguous state.
 
+### `list_email_tags`
+
+Returns the semantic tag configuration for one account: `name`, `keyword`,
+`description`, and `writable`. Use it to translate natural-language intent into
+a configured tag. An omitted `writable` value is reported as `false`.
+
 ## Composing messages
+
+`send_email`, `forward_email`, `save_draft`, and `save_to_mailbox` accept `from_address`,
+a single bare address such as `support@example.com`. Check `allowed_from_addresses` in
+`list_available_accounts` or `email://{account_name}`. On a reply, prefer the matching original
+recipient if permitted. Omit the argument to use the account’s primary identity. The server
+selects the display name and uses the same address for `From`, SMTP `MAIL FROM`, and the
+Message-ID domain. Provider-side send-as permissions still apply.
 
 ### `send_email`
 
@@ -490,8 +581,9 @@ unavailable, every target fails with `smtp-utf8-unsupported` before `MAIL FROM`,
 `RCPT TO`, or message data is sent. RFC 6531 also requires SMTPUTF8 messages to
 use `BODY=8BITMIME`; if the provider advertises SMTPUTF8 without 8BITMIME, every
 target instead fails with `smtp-8bitmime-required` before `MAIL FROM`. A
-non-ASCII display name with an ASCII addr-spec is encoded as an ordinary RFC
-5322 display name and does not by itself require SMTPUTF8.
+non-ASCII display name with an ASCII addr-spec is encoded separately from the
+mailbox address and does not by itself require SMTPUTF8. This also applies to
+IMAP Sent copies, including their locally stored Bcc header.
 
 The server also classifies the final serialized message body before `MAIL FROM`.
 Outside the SMTPUTF8 case above, a 7-bit-clean body uses ordinary SMTP `DATA`;
@@ -590,6 +682,9 @@ message is saved with `\Draft` and `\Seen`. The response includes the RFC
 message ID. It includes an assigned IMAP `email_id` only when the server returns
 RFC 4315 `APPENDUID`; otherwise the value is `unknown`, and the target mailbox
 must be searched before a later operation can address the saved message.
+
+Drafts and other saved messages keep ASCII mailbox addresses separate from
+encoded non-ASCII display names.
 
 The same recipient allowlist used by `send_email` applies to this tool. The
 complete MIME payload is serialized with CRLF line endings before IMAP APPEND for
@@ -864,6 +959,28 @@ When a sender allowlist is active, blocked messages are never changed. See
 [Sender allowlist](security.md#sender-allowlist) for the privacy behavior of
 blocked IDs.
 
+## Reading PGP/MIME
+
+In `get_emails_content`, a top-level OpenPGP/MIME message reports `pgp_status`:
+
+- `decrypted`: `body`, `attachments`, and `calendar_events` come from the
+  decrypted MIME. Outer headers remain unchanged. HTML link labels can appear
+  as plain text; hyperlink targets are not extracted into `links` or added to
+  the body. Calendar `meeting_urls` is empty; calendar text can still contain
+  URLs. Oversized results must be read with a smaller batch or body window;
+  they are not spilled to a local JSON file.
+- `disabled`: decryption is off or this transport is not local stdio. The original
+  encrypted MIME view is returned.
+- `unavailable`: GnuPG or a usable key is unavailable, decryption failed, or the
+  envelope is malformed. The original MIME view is returned; the read still
+  counts as retrieved and an explicit `mark_as_read` is handled as usual.
+
+Other emails omit `pgp_status`. With decryption enabled, attachment tools select
+from the decrypted view. If it cannot be produced, they report
+`decryption_unavailable` instead of returning an outer part with the same name.
+The existing attachment permissions and output limits still apply. This feature
+adds no encrypted compose, reply, or forward behavior.
+
 ## Attachments
 
 Both attachment tools accept filenames returned by `get_emails_content`,
@@ -874,7 +991,23 @@ A multipart envelope is not required. Named inline parts and parts with a
 roots as the list: files inside an attached message or multipart attachment
 are not selected independently and cannot shadow an outer attachment. Exact
 filenames take precedence over Unicode NFC-normalized fallback matches; for
-identical duplicate names, the first listed match is selected.
+identical duplicate names, the first listed match is selected when no
+`attachment_id` is supplied.
+
+To read a specific part when filenames repeat, call `get_emails_content` with
+`include_attachment_details=true`. The response keeps `attachments` as a list
+of filenames and adds `attachment_details` in the same MIME traversal order,
+independent of the order in which HTML references those parts. Each entry has
+`attachment_id`, `filename`, `mime_type`, and `content_id` when present. Use the
+untrusted `content_id` header value to correlate HTML `cid:` references, not as a
+selector; it may be missing or repeated.
+
+Pass the returned `attachment_id` (for example `outer:2`) and the matching
+`filename` as `attachment_name` to either attachment tool. Use the same account,
+mailbox, email ID and MIME view; an ID from the original message does not select
+an attachment inside the decrypted view. Malformed IDs, IDs outside the current
+list, and mismatched filenames fail without falling back to a filename match.
+Re-list after moving the message or changing its decryption context.
 
 Ordinary file attachments preserve their decoded bytes. An attached
 `message/rfc822` (`.eml`) exports the encapsulated message, including its headers

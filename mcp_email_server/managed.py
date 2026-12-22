@@ -36,6 +36,7 @@ from mcp_email_server.application.management import (
     RevisionConflictError,
 )
 from mcp_email_server.application.mutation_policy import DEFAULT_ALLOWED_MUTATIONS, MutationClass, validate_mutations
+from mcp_email_server.application.senders import SENDER_ENTRIES, SenderEntries
 from mcp_email_server.config import EmailServer, EmailSettings, Settings
 from mcp_email_server.imap_keywords import ImapKeywordAccount, ImapKeywordTag
 from mcp_email_server.log import logger
@@ -50,8 +51,7 @@ from mcp_email_server.windows_security import (
     windows_security_supported,
 )
 
-SCHEMA_VERSION = 7
-_MIGRATION_SOURCE_VERSION = 3
+SCHEMA_VERSION = 9
 SQLITE_BUSY_TIMEOUT_MS = 5_000
 WAL_RETRY_BUSY_TIMEOUT_MS = 100
 MANAGED_KEYRING_SERVICE = "mcp-email-server-managed"
@@ -125,6 +125,7 @@ class _ManagedAuthoritySnapshot:
     save_to_sent: bool
     sent_folder_name: str | None
     tags: tuple[ImapKeywordTag, ...]
+    allowed_from_addresses: SenderEntries
     allowed_mutations: tuple[MutationClass, ...] | None
     drafts_mailbox: str | None
     allow_protocol_commands: bool
@@ -387,6 +388,8 @@ def _prepare_new_file(path: Path) -> None:
 
 
 def _validate_sidecars(path: Path) -> dict[str, tuple[int, int]]:
+    if os.name == "nt":  # pragma: no cover - native Windows CI
+        return _harden_windows_sidecars(path)
     identities: dict[str, tuple[int, int]] = {}
     for suffix in ("-wal", "-shm"):
         sidecar = Path(f"{path}{suffix}")
@@ -411,18 +414,21 @@ def _prevalidate_sidecars_before_lock(path: Path) -> None:
         _validate_sidecars(path)
 
 
-def _harden_windows_sidecars(path: Path) -> None:
-    if os.name == "nt":  # pragma: no cover - native Windows CI
-        for suffix in ("-wal", "-shm"):
-            sidecar = Path(f"{path}{suffix}")
-            try:
-                harden_private_file(sidecar)
-            except FileNotFoundError:
-                continue
-            except WindowsSecurityError as exc:
-                raise ManagedCatalogSecurityError(
-                    "New managed catalog sidecar could not be secured on Windows"
-                ) from exc
+def _harden_windows_sidecars(path: Path) -> dict[str, tuple[int, int]]:  # pragma: no cover - native Windows CI
+    # Harden and validate from one handle: another SQLite connection can create
+    # or delete a sidecar between separate pathname checks, even under our lock.
+    identities: dict[str, tuple[int, int]] = {}
+    for suffix in ("-wal", "-shm"):
+        sidecar = Path(f"{path}{suffix}")
+        try:
+            identities[suffix] = harden_private_file(sidecar).key
+        except FileNotFoundError:
+            continue
+        except WindowsSecurityError as exc:
+            raise ManagedCatalogSecurityError(
+                "Managed catalog sidecar does not satisfy the Windows private-file policy"
+            ) from exc
+    return identities
 
 
 def _reconcile_windows_sidecars(path: Path) -> None:
@@ -430,7 +436,6 @@ def _reconcile_windows_sidecars(path: Path) -> None:
     if os.name == "nt":  # pragma: no cover - native Windows CI
         try:
             with _application_path_lock(path):
-                _harden_windows_sidecars(path)
                 _validate_sidecars(path)
         except ManagedCatalogError:
             # The transaction may already be committed. Do not invite an unsafe
@@ -537,6 +542,7 @@ def _connect(
         _prevalidate_sidecars_before_lock(path)
         with _application_path_lock(path):
             before = _validate_existing_path(path)
+            # Schema preflight may open an already WAL-mode database too.
             _validate_sidecars(path)
             sidecar_setup_started = True
             try:
@@ -551,7 +557,6 @@ def _connect(
             connection.execute(f"PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MS}")
             if enable_wal:
                 _enable_wal(connection)
-                _harden_windows_sidecars(path)
                 _validate_sidecars(path)
             final = _assert_private_file(path)
             if _identity_key(before) != _identity_key(final):
@@ -702,7 +707,16 @@ _SCHEMA_V6 = _SCHEMA_V5 + _SCHEMA_V6_ADDITIONS
 _SCHEMA_V7_ADDITIONS = """
 ALTER TABLE message_metadata_projection ADD COLUMN to_addresses_json TEXT;
 """
-_SCHEMA = _SCHEMA_V6 + _SCHEMA_V7_ADDITIONS
+_SCHEMA_V7 = _SCHEMA_V6 + _SCHEMA_V7_ADDITIONS
+_SCHEMA_V8_ADDITIONS = """
+ALTER TABLE catalog
+    ADD COLUMN enable_pgp_decryption INTEGER NOT NULL DEFAULT 0
+        CHECK (enable_pgp_decryption IN (0, 1));
+"""
+_SCHEMA_V8 = _SCHEMA_V7 + _SCHEMA_V8_ADDITIONS
+_SCHEMA_V9_ADDITIONS = "ALTER TABLE managed_account ADD COLUMN allowed_from_addresses_json TEXT NOT NULL DEFAULT '[]';"
+_SCHEMA = _SCHEMA_V8 + _SCHEMA_V9_ADDITIONS
+_MIGRATION_SCHEMAS = {3: _SCHEMA_V3, 4: _SCHEMA_V4, 5: _SCHEMA_V5, 6: _SCHEMA_V6, 7: _SCHEMA_V7, 8: _SCHEMA_V8}
 _OPERATIONAL_SCHEMA = _OPERATIONAL_SCHEMA_V6 + _SCHEMA_V7_ADDITIONS
 _OPERATIONAL_DATABASE_SCHEMA_V6 = (
     """
@@ -766,14 +780,23 @@ def _read_schema_version(connection: sqlite3.Connection) -> int:
     return row["version"]
 
 
-def _require_migration_source(version: int) -> None:
-    if version != _MIGRATION_SOURCE_VERSION:
+def _migration_schema(version: int) -> str:
+    schema = _MIGRATION_SCHEMAS.get(version)
+    if schema is None:
         raise ManagedCatalogError("Managed catalog schema version is unsupported")
+    return schema
 
 
 def _require_migration_update(cursor: sqlite3.Cursor) -> None:
     if cursor.rowcount != 1:
         raise ManagedCatalogError("Managed catalog schema changed during migration")
+
+
+def _parse_sender_entries(value: str) -> SenderEntries:
+    try:
+        return SENDER_ENTRIES.validate_json(value)
+    except ValueError as exc:
+        raise ManagedCatalogError("Managed account sender identity data is invalid") from exc
 
 
 def _parse_tags_json(value: object) -> tuple[ImapKeywordTag, ...]:
@@ -785,17 +808,19 @@ def _parse_tags_json(value: object) -> tuple[ImapKeywordTag, ...]:
         raise ManagedCatalogError("Managed account tag data is invalid") from exc
 
 
-def _validate_managed_invariants(connection: sqlite3.Connection) -> None:
+def _validate_managed_invariants(connection: sqlite3.Connection) -> None:  # noqa: C901 - exact catalog invariants
     if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
         raise ManagedCatalogError("Managed catalog contains invalid references")
     catalogs = connection.execute(
-        """SELECT id, revision, enable_attachment_download, enable_attachment_content,
+        """SELECT id, revision, enable_pgp_decryption,
                   allowed_recipients_json, allowed_senders_json, report_blocked_mutations
              FROM catalog"""
     ).fetchall()
     if len(catalogs) != 1 or catalogs[0]["id"] != "local":
         raise ManagedCatalogError("Managed catalog authority row is invalid")
     catalog = catalogs[0]
+    if catalog["enable_pgp_decryption"] not in (0, 1):
+        raise ManagedCatalogError("Managed PGP/MIME policy is invalid")
     if not isinstance(catalog["revision"], int):
         raise ManagedCatalogError("Managed catalog authority state is invalid")
     if catalog["revision"] < 1:
@@ -807,11 +832,14 @@ def _validate_managed_invariants(connection: sqlite3.Connection) -> None:
             raise ManagedCatalogError("Managed catalog policy data is invalid") from exc
         if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
             raise ManagedCatalogError("Managed catalog policy data is invalid")
-    accounts = connection.execute("SELECT name, normalized_name, tags_json FROM managed_account").fetchall()
+    accounts = connection.execute(
+        "SELECT name, normalized_name, tags_json, allowed_from_addresses_json FROM managed_account"
+    ).fetchall()
     if any(row["normalized_name"] != _normalize_account_name(row["name"]) for row in accounts):
         raise ManagedCatalogError("Managed account identity data is invalid")
     for row in accounts:
         _parse_tags_json(row["tags_json"])
+        _parse_sender_entries(row["allowed_from_addresses_json"])
 
 
 class ManagedCatalog:
@@ -862,18 +890,8 @@ class ManagedCatalog:
             version = _read_schema_version(connection)
         except sqlite3.Error as exc:
             raise ManagedCatalogError("Managed catalog is corrupt or schema is missing or incompatible") from exc
-        if version == SCHEMA_VERSION:
-            _validate_managed_schema(connection, _SCHEMA)
-        elif version == 6:
-            _validate_managed_schema(connection, _SCHEMA_V6)
-        elif version == 5:
-            _validate_managed_schema(connection, _SCHEMA_V5)
-        elif version == 4:
-            _validate_managed_schema(connection, _SCHEMA_V4)
-        elif version == _MIGRATION_SOURCE_VERSION:
-            _validate_managed_schema(connection, _SCHEMA_V3)
-        else:
-            raise ManagedCatalogError("Managed catalog schema version is unsupported")
+        schema = _SCHEMA if version == SCHEMA_VERSION else _migration_schema(version)
+        _validate_managed_schema(connection, schema)
         return version
 
     @staticmethod
@@ -886,22 +904,18 @@ class ManagedCatalog:
                 _validate_managed_invariants(connection)
                 connection.commit()
                 return
+            _validate_managed_schema(connection, _migration_schema(version))
             if version == 3:
-                _validate_managed_schema(connection, _SCHEMA_V3)
                 _execute_schema(connection, _SCHEMA_V4_ADDITIONS)
-            elif version == 4:
-                _validate_managed_schema(connection, _SCHEMA_V4)
-            elif version == 5:
-                _validate_managed_schema(connection, _SCHEMA_V5)
-            elif version == 6:
-                _validate_managed_schema(connection, _SCHEMA_V6)
-            else:
-                _require_migration_source(version)
             if version < 5:
                 _execute_schema(connection, _SCHEMA_V5_ADDITIONS)
             if version < 6:
                 _execute_schema(connection, _SCHEMA_V6_ADDITIONS)
-            _execute_schema(connection, _SCHEMA_V7_ADDITIONS)
+            if version < 7:
+                _execute_schema(connection, _SCHEMA_V7_ADDITIONS)
+            if version < 8:
+                _execute_schema(connection, _SCHEMA_V8_ADDITIONS)
+            _execute_schema(connection, _SCHEMA_V9_ADDITIONS)
             _validate_managed_schema(connection, _SCHEMA)
             _validate_managed_invariants(connection)
             updated = connection.execute(
@@ -919,7 +933,7 @@ class ManagedCatalog:
         with _connect(self.path, enable_wal=False) as connection:
             version = self._preflight_schema_ownership(connection)
         with _connect(self.path) as connection:
-            if version in (3, 4, 5, 6):
+            if version in _MIGRATION_SCHEMAS:
                 self._migrate_to_current_schema(connection)
             self._validate_schema(connection)
             yield connection
@@ -992,6 +1006,7 @@ class ManagedCatalog:
             revision=row["revision"],
             enable_attachment_download=bool(row["enable_attachment_download"]),
             enable_attachment_content=bool(row["enable_attachment_content"]),
+            enable_pgp_decryption=bool(row["enable_pgp_decryption"]),
             allowed_recipients=tuple(allowed_recipients),
             allowed_mutations=_parse_mutations_json(row["allowed_mutations_json"]),
             allowed_senders=tuple(allowed_senders),
@@ -1014,6 +1029,7 @@ class ManagedCatalog:
         allowed_senders: tuple[str, ...],
         report_blocked_mutations: bool,
         enable_attachment_content: bool = False,
+        enable_pgp_decryption: bool = False,
         allowed_mutations: tuple[MutationClass, ...] = DEFAULT_ALLOWED_MUTATIONS,
     ) -> int:
         validate_mutations(allowed_mutations)
@@ -1032,6 +1048,7 @@ class ManagedCatalog:
                        revision = revision + 1,
                        enable_attachment_download = ?,
                        enable_attachment_content = ?,
+                       enable_pgp_decryption = ?,
                        allowed_recipients_json = ?,
                        allowed_senders_json = ?,
                        report_blocked_mutations = ?,
@@ -1040,6 +1057,7 @@ class ManagedCatalog:
                 (
                     int(enable_attachment_download),
                     int(enable_attachment_content),
+                    int(enable_pgp_decryption),
                     json.dumps(list(allowed_recipients)),
                     json.dumps(list(allowed_senders)),
                     int(report_blocked_mutations),
@@ -1064,6 +1082,7 @@ class ManagedCatalog:
         save_to_sent: bool = True,
         sent_folder_name: str | None = None,
         tags: tuple[ImapKeywordTag, ...] = (),
+        allowed_from_addresses: SenderEntries = (),
         allowed_mutations: tuple[MutationClass, ...] | None = None,
         drafts_mailbox: str | None = None,
         allow_protocol_commands: bool = False,
@@ -1074,6 +1093,7 @@ class ManagedCatalog:
             raise ManagedCatalogError("Account name, full name, and email address are required")
         account_id = uuid.uuid4().hex
         normalized_name = _normalize_account_name(name)
+        allowed_from_addresses = SENDER_ENTRIES.validate_python(allowed_from_addresses)
         validated_tags = ImapKeywordAccount(tags=tags).tags
         with self._connection() as connection:
             try:
@@ -1107,8 +1127,8 @@ class ManagedCatalog:
                 connection.execute(
                     """INSERT INTO managed_account(
                            id, catalog_id, name, normalized_name, full_name, email_address,
-                           enabled, revision, save_to_sent, sent_folder_name, tags_json, removed_at
-                       ) VALUES (?, 'local', ?, ?, ?, ?, 1, 1, ?, ?, ?, NULL)""",
+                           enabled, revision, save_to_sent, sent_folder_name, tags_json, allowed_from_addresses_json, removed_at
+                       ) VALUES (?, 'local', ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, NULL)""",
                     (
                         account_id,
                         name.strip(),
@@ -1118,6 +1138,7 @@ class ManagedCatalog:
                         int(save_to_sent),
                         sent_folder_name,
                         json.dumps([tag.model_dump(mode="json") for tag in validated_tags]),
+                        SENDER_ENTRIES.dump_json(allowed_from_addresses).decode(),
                     ),
                 )
                 connection.execute(
@@ -1368,7 +1389,7 @@ class ManagedCatalog:
     def list_accounts(self) -> list[AccountSummary]:
         with self._connection() as connection:
             rows = connection.execute(
-                """SELECT a.name, a.email_address, a.enabled, a.revision,
+                """SELECT a.name, a.email_address, a.enabled, a.revision, a.allowed_from_addresses_json,
                           EXISTS(SELECT 1 FROM endpoint e WHERE e.account_id = a.id AND e.role = 'outgoing') has_outgoing,
                           (SELECT status FROM secret_binding b WHERE b.account_id = a.id AND b.role = 'incoming'
                            ORDER BY CASE status WHEN 'ACTIVE' THEN 0 ELSE 1 END, created_at DESC LIMIT 1) incoming_binding,
@@ -1383,6 +1404,7 @@ class ManagedCatalog:
                 enabled=bool(row["enabled"]),
                 revision=row["revision"],
                 has_outgoing=bool(row["has_outgoing"]),
+                allowed_from_addresses=_parse_sender_entries(row["allowed_from_addresses_json"]),
                 incoming_binding=row["incoming_binding"] or "MISSING",
                 outgoing_binding=row["outgoing_binding"],
             )
@@ -1434,6 +1456,7 @@ class ManagedCatalog:
             save_to_sent=bool(account["save_to_sent"]),
             sent_folder_name=account["sent_folder_name"],
             tags=_parse_tags_json(account["tags_json"]),
+            allowed_from_addresses=_parse_sender_entries(account["allowed_from_addresses_json"]),
             allowed_mutations=_parse_mutations_json(account["allowed_mutations_json"])
             if account["allowed_mutations_json"] is not None
             else None,
@@ -1481,6 +1504,7 @@ class ManagedCatalog:
         sent_folder_name: str | None = None,
         update_sent_folder: bool = False,
         tags: tuple[ImapKeywordTag, ...] | None = None,
+        allowed_from_addresses: SenderEntries | None = None,
         allowed_mutations: tuple[MutationClass, ...] | None = None,
         update_allowed_mutations: bool = False,
         drafts_mailbox: str | None = None,
@@ -1510,6 +1534,7 @@ class ManagedCatalog:
             allow_protocol_commands is not None,
             update_sent_folder,
             validated_tags is not None,
+            allowed_from_addresses is not None,
             update_allowed_mutations,
             update_drafts_mailbox,
         )):
@@ -1535,6 +1560,7 @@ class ManagedCatalog:
                     sent_folder_name=sent_folder_name,
                     update_sent_folder=update_sent_folder,
                     tags=validated_tags,
+                    allowed_from_addresses=allowed_from_addresses,
                 )
                 if update_allowed_mutations or update_drafts_mailbox:
                     row = connection.execute(
@@ -1578,6 +1604,7 @@ class ManagedCatalog:
         sent_folder_name: str | None,
         update_sent_folder: bool,
         tags: tuple[ImapKeywordTag, ...] | None,
+        allowed_from_addresses: SenderEntries | None,
     ) -> None:
         account = connection.execute(
             """SELECT id, enabled, revision FROM managed_account
@@ -1628,6 +1655,9 @@ class ManagedCatalog:
         if update_sent_folder:
             assignments.append("sent_folder_name = ?")
             values.append(sent_folder_name)
+        if allowed_from_addresses is not None:
+            assignments.append("allowed_from_addresses_json = ?")
+            values.append(SENDER_ENTRIES.dump_json(SENDER_ENTRIES.validate_python(allowed_from_addresses)).decode())
         if tags is not None:
             assignments.append("tags_json = ?")
             values.append(json.dumps([tag.model_dump(mode="json") for tag in tags]))
@@ -2055,6 +2085,7 @@ class ManagedCatalog:
             save_to_sent=bool(account["save_to_sent"]),
             sent_folder_name=account["sent_folder_name"],
             tags=_parse_tags_json(account["tags_json"]),
+            allowed_from_addresses=_parse_sender_entries(account["allowed_from_addresses_json"]),
             allowed_mutations=_parse_mutations_json(account["allowed_mutations_json"])
             if account["allowed_mutations_json"] is not None
             else None,
@@ -2115,6 +2146,7 @@ class ManagedCatalog:
                 drafts_mailbox=current.drafts_mailbox,
                 allow_protocol_commands=current.allow_protocol_commands,
                 tags=current.tags,
+                allowed_from_addresses=current.allowed_from_addresses,
             ),
             policy=current.policy,
             authority_revision=(current.account_id, current.account_revision, current.catalog_revision),
@@ -2176,6 +2208,7 @@ class ManagedCatalog:
                         save_to_sent=bool(account["save_to_sent"]),
                         sent_folder_name=account["sent_folder_name"],
                         tags=_parse_tags_json(account["tags_json"]),
+                        allowed_from_addresses=_parse_sender_entries(account["allowed_from_addresses_json"]),
                         allowed_mutations=list(_parse_mutations_json(account["allowed_mutations_json"]))
                         if account["allowed_mutations_json"] is not None
                         else None,
@@ -2191,6 +2224,7 @@ class ManagedCatalog:
             db_location=self.path.as_posix(),
             enable_attachment_download=policy.enable_attachment_download,
             enable_attachment_content=policy.enable_attachment_content,
+            enable_pgp_decryption=policy.enable_pgp_decryption,
             allowed_recipients=list(policy.allowed_recipients),
             allowed_senders=list(policy.allowed_senders),
             allowed_mutations=list(policy.allowed_mutations),

@@ -447,7 +447,7 @@ def test_legacy_reset_preserves_recorded_managed_selection(
         "bootstrap_revision": 3,
         "mode": "legacy",
         "managed_selection": True,
-        "managed_db_location": Path(os.path.abspath("/private/managed.sqlite3")).as_posix(),
+        "managed_db_location": Path(os.path.abspath(parent / "/private/managed.sqlite3")).as_posix(),
     }
 
 
@@ -483,7 +483,7 @@ def test_combined_bootstrap_fields_migrate_to_sidecar_on_legacy_store(
     assert reloaded.db_location == "/private/legacy-index.sqlite3"
     durable = read_bootstrap(config_path)
     assert durable.revision == 3
-    assert durable.db_path == Path(os.path.abspath("/private/managed.sqlite3"))
+    assert durable.db_path == Path(os.path.abspath(parent / "/private/managed.sqlite3"))
 
 
 def test_settings_store_preserves_explicit_revisioned_no_selection(
@@ -1041,5 +1041,21 @@ def test_report_blocked_mutations_env_overrides_toml(tmp_path, monkeypatch):
     config_module._settings = None
     try:
         assert config_module.get_settings(reload=True).report_blocked_mutations is True
+    finally:
+        config_module._settings = None
+
+
+def test_legacy_pgp_policy_defaults_off_and_environment_overrides(tmp_path, monkeypatch):
+    config_path = tmp_path / "config.toml"
+    monkeypatch.setitem(Settings.model_config, "toml_file", config_path)
+    marker = "MCP_EMAIL_SERVER_ENABLE_PGP_DECRYPTION"
+    monkeypatch.delenv(marker, raising=False)
+    try:
+        config_path.write_text("", encoding="utf-8")
+        assert not get_settings(reload=True).enable_pgp_decryption
+        config_path.write_text("enable_pgp_decryption = true\n", encoding="utf-8")
+        assert get_settings(reload=True).enable_pgp_decryption
+        monkeypatch.setenv(marker, "false")
+        assert not get_settings(reload=True).enable_pgp_decryption
     finally:
         config_module._settings = None

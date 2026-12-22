@@ -4,7 +4,7 @@ version = "1.15.0"
 description = "Full-featured, multi-account MCP email server for Windows, macOS, and Linux—read, search, organize, and send email via IMAP and SMTP."
 authors = [{ name = "wh1isper", email = "jizhongsheng957@gmail.com" }]
 readme = "README.md"
-keywords = ["MCP", "MCP server", "Model Context Protocol", "email", "email server", "IMAP", "SMTP", "multi-account"]
+keywords = ["MCP", "MCP server", "Model Context Protocol", "email", "IMAP", "SMTP", "multi-account", "Gmail", "iCloud", "Fastmail", "ProtonMail", "QQ Mail", "Claude", "Claude Code", "Codex", "Cursor", "OpenClaw"]
 requires-python = ">=3.11,<4.0"
 classifiers = [
     "Intended Audience :: Developers",
@@ -14,6 +14,7 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 dependencies = [
@@ -29,7 +30,8 @@ dependencies = [
     "keyring>=25.0",
     "loguru>=0.7.3",
     "mcp[cli]>=1.23.0,<2",
-    "pydantic>=2.11.0",
+    "pydantic>=2.12.0",
+    "pydantic>=2.14.0 ; python_version >= '3.15'",
     "pydantic-settings[toml]>=2.11.0",
     "pypdf>=5.1.0",
     "pywin32>=312 ; sys_platform == 'win32'",
@@ -72,6 +74,7 @@ build-backend = "hatchling.build"
 [tool.hatch.build]
 artifacts = ["mcp_email_server/web_ui/static/**"]
 exclude = [
+    "/.github/assets/**",
     "frontend/node_modules/**",
     "frontend/dist/**",
     "frontend/playwright-report/**",
@@ -104,14 +107,20 @@ include = [
     "/dev",
     "/tests",
     "/docs",
+    "/docs_zh",
+    "/docs_overrides",
     "/spec",
     "/README.md",
+    "/README.zh-CN.md",
     "/CONTRIBUTING.md",
     "/LICENSE",
     "/Makefile",
     "/mkdocs.yml",
+    "/mkdocs.zh.yml",
     "/pyproject.toml",
     "/pytest.ini",
+    "/glama.json",
+    "/server.json",
     "/uv.lock",
 ]
 

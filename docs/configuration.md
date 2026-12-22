@@ -1,8 +1,9 @@
-# Configuration
+---
+title: "Configure Email MCP Accounts, TLS, and Policy Settings"
+description: "Set up managed or legacy email accounts, choose TLS modes, restrict account actions, configure allowlists, and migrate existing TOML settings."
+---
 
-> **Version scope:** Managed mode and the embedded React UI on this page are
-> Local Email App V2 behavior. See [Version availability](getting-started.md#version-availability)
-> before using these commands with a PyPI installation.
+# Configuration
 
 mcp-email-server supports two explicitly selectable configuration modes:
 
@@ -63,6 +64,14 @@ default opens the one-time URL directly in the browser; `--no-open` requires an
 attached terminal and prints the URL only there. A noninteractive invocation
 fails before serving rather than exposing its bootstrap token in logs.
 
+The top-bar language selector defaults to **Auto (Browser)**, which follows the
+browser's language preferences for English and Simplified Chinese and falls back
+to English. An explicit choice is stored in that browser profile's local storage
+for the exact UI origin, including the port. Returning to Auto clears it. Use the
+same browser profile and fixed `--port PORT` to retain an explicit choice across
+launches. If browser storage is blocked, the choice works for the current page.
+It is independent of the configuration directory and session lifetime.
+
 After authentication and status inspection, a truly empty installation issues
 one CSRF-protected POST that prepares `managed.sqlite3` in the same private
 directory as the active source and bootstrap sidecar. The POST rechecks the
@@ -70,7 +79,7 @@ effective legacy source, then binds
 both the zero revision and absent-file proof under the same secure cross-process
 platform lock used by legacy settings writes. No GET mutates state.
 If effective TOML/environment legacy content exists, the UI does not initialize
-automatically; **Import existing settings** is an explicit preparation and
+automatically; **Import legacy settings** is an explicit preparation and
 review action. A fresh installation creates the catalog and selects managed mode
 in one step. With existing v1 content, preparation records the migration
 destination while legacy remains selected; it does not import or contact a
@@ -78,25 +87,19 @@ provider. A complete reviewed import automatically selects managed mode when all
 source account types are supported. Failure or unsupported provider types leave
 legacy selected, and no path restarts the process automatically.
 
-The UI is account-first and has two primary destinations. **Email accounts**
-lists saved accounts and keeps edit, pause/enable, soft removal, and password
-rotation in each account's context. The add form is email/password-first.
-It derives an editable sender name and account nickname, uses finite presets for
-common email services, and otherwise suggests `imap.<email-domain>` and
-`smtp.<email-domain>`. Suggestions continue changing only while their fields are
-untouched. There is no redundant connection preview. Advanced server, login,
-port, security, certificate, and Sent-folder fields are folded behind progressive
-disclosure, as is optional outgoing mail; changing an untouched security default
-also moves between the corresponding standard ports. **Settings & help** folds
-importing earlier settings, sending/attachment safety, account checks, and email
-search checks into optional sections and does not load a section until it is
-opened. Per-role password changes remain in the affected account's **Password**
-context. A failed save displays an error and leaves the current binding authority
-unchanged. Provider connectivity testing and its route are absent from
-the Web UI; use the CLI `account test` diagnostic instead. When the
-catalog reports inactive password data left by a failed external deletion,
-**Email accounts** shows one bounded cleanup action even if no active account
-remains; cleanup is catalog-wide and never removes an active password.
+**Accounts** lists saved accounts and keeps edit, pause/enable, soft removal,
+and password rotation in each account's context. The add form offers ten provider
+presets, **Custom IMAP/SMTP**, and a link for Outlook / M365 OAuth2 requirements.
+Type an email address to match a known domain, or choose a preset to keep that
+provider's settings for a custom address. The contextual setup guide points to
+[Email Providers](providers.md) for credentials and server details. The form
+keeps connection settings editable and never overwrites manually edited fields.
+
+**Settings** contains **Access & safety**, **Import legacy settings**, and
+**Diagnostics & setup**. Each disclosure loads only when opened. The CLI's
+`account test` command checks provider connectivity. If older password copies
+remain after cleanup fails, **Accounts** offers a bounded cleanup action, even
+when no active account remains. Cleanup leaves active passwords in place.
 
 A contextual status area distinguishes settings chosen for the next restart
 from those currently running and exposes import, explicit recovery selection,
@@ -353,7 +356,7 @@ failures retain the correct category.
 ### Advanced protocol access
 
 `allow_protocol_commands` is a per-account boolean, **false by default**. In the
-UI, find **Allow advanced protocol commands** under **Account permissions**.
+UI, find **Allow protocol commands** under **Permissions & tags**.
 It is separate from mutation grants and is never inherited from global policy.
 The same account field is available in legacy TOML and as
 `MCP_EMAIL_SERVER_ALLOW_PROTOCOL_COMMANDS` (default `false`) for the
@@ -521,24 +524,24 @@ platform-selected secret binding, and the operational projection. On Linux and
 Windows, any copy, snapshot, or backup of this database includes plaintext values
 from `managed_secret`; protect every copy with private access equivalent to the
 original and never treat the catalog as a non-secret database. Schema v3, v4,
-v5, and v6 catalogs migrate automatically to v7 on the first catalog access. The
+v5, v6, v7, and v8 catalogs migrate automatically to v9 on the first catalog access. The
 transaction preserves accounts, policy, bindings, secrets, and revisions; it adds
-a nullable To-only address field to the metadata cache. Sources before v6 also
+empty per-account sender identity lists. Sources before v8 receive default-disabled local PGP/MIME decryption. Sources before v7 also receive
+a nullable To-only address field in the metadata cache. Sources before v6
 receive default-disabled protocol access. Sources before v5 also receive all five global
 mutation grants, inheriting account overrides, and an unset draft mailbox. A v3
 source additionally receives empty account tag mappings and the disabled
-attachment-content policy. Exact schema and invariant checks finish before v7
+attachment-content policy. Exact schema and invariant checks finish before v9
 is recorded; failure leaves the original version intact. Other unsupported
 versions, corrupt storage, and insecure storage fail closed. Legacy TOML,
 environment, and keyring sources remain supported through explicit import. In
 legacy mode, an unavailable or unsafe operational database produces a bounded
 warning and the metadata query uses its bounded IMAP fallback instead.
 
-### Upgrading a managed catalog to v7
+### Upgrading a managed catalog to v9
 
-Managed v3/v4/v5/v6 catalogs migrate transactionally to v7. The new To-only cache
-field starts as unknown for existing rows; a local To query refetches the missing
-headers automatically. Legacy operational databases at v1 or v6 receive the same
+Managed v3/v4/v5/v6/v7/v8 catalogs migrate transactionally to v9. Existing accounts keep their primary sender only. In upgrades from before v7, the To-only cache field
+starts as unknown and local To queries refetch missing headers. Legacy operational databases at v1 or v6 receive the same
 cache-field migration. Account grants and other configuration remain intact.
 Migration never reads credential values.
 
@@ -551,7 +554,7 @@ Migration never reads credential values.
 3. Upgrade UI, CLI, and MCP together to the same release, then restart each MCP
    client. Do not leave an older process sharing the newly migrated catalog.
 
-Versions that only understand v3/v4/v5/v6 cannot open v7. Downgrading only the package
+Versions that only understand v3/v4/v5/v6/v7/v8 cannot open v9. Downgrading only the package
 is therefore insufficient: stop the new processes and restore the matching
 pre-upgrade catalog and bootstrap with the older application. This restores
 local configuration to the backup point, not provider-side email effects or
@@ -604,6 +607,7 @@ The following example contains all commonly used account fields:
 credential_storage = "auto"
 enable_attachment_download = false
 enable_attachment_content = false
+enable_pgp_decryption = false
 allowed_recipients = []
 allowed_senders = []
 report_blocked_mutations = false
@@ -758,13 +762,41 @@ Set `save_to_sent = false` to disable the IMAP append after sending. The
 environment equivalents are `MCP_EMAIL_SERVER_SAVE_TO_SENT` and
 `MCP_EMAIL_SERVER_SENT_FOLDER_NAME`.
 
+## Sender addresses
+
+Each account sends from its primary `email_address` by default. To allow aliases, open
+**Account details → Sender addresses** in the local UI, or pass one or more
+`--allowed-from-address` options to `account add` or `account update`:
+
+```sh
+mcp-email-server account update work --expected-revision 3 \
+  --allowed-from-address 'Acme Support <support@acme.example>' \
+  --allowed-from-address '*@mydomain.example'
+```
+
+An update replaces the list; `--clear-allowed-from-addresses` restores primary-only sending.
+`account show` and legacy import previews show the identities. In a legacy `[[emails]]` table:
+
+```toml
+allowed_from_addresses = [
+  "*@mydomain.example",
+  { address = "support@acme.example", full_name = "Acme Support" },
+  { address = "notifications@acme.example", full_name = "" },
+]
+```
+
+Omitting `full_name` inherits the account name; an explicitly empty string sends a bare address.
+Matching is case-insensitive over the entire address. Exact entries win, then the primary address,
+then the first matching glob. Omitting `from_address` always selects the primary name and address.
+This per-account list is independent of the global inbound `allowed_senders` filter.
+
 ## Outgoing message headers
 
 Every outgoing MIME message carries a single top-level `MIME-Version: 1.0`
 header. The configured full name is an RFC 5322 display name: punctuation such as
 `@`, commas, and quotes is safely quoted, while non-ASCII display text paired with
 an ASCII addr-spec is encoded without forcing SMTPUTF8. SMTP `MAIL FROM` always
-uses the separate configured account email address as its RFC 5321 reverse-path.
+uses the resolved sender address as its RFC 5321 reverse-path.
 An internationalized addr-spec or thread-header identifier requires SMTPUTF8 for
 delivery and RFC 6855 UTF8 support for Draft or Sent-copy APPEND. RFC 6531 also
 requires the SMTP server to advertise 8BITMIME and the client to request
@@ -786,6 +818,7 @@ identifiers are fixed and contain no account-specific information.
 | `enable_attachment_content`  | `false`  | Allow `get_attachment_content` to return attachment bytes through MCP. Also enables `read_attachment`. |
 | `enable_attachment_read`     | `false`  | Allow `read_attachment` to return JSON text or chunked base64.                                         |
 | `enable_inline_attachments`  | `false`  | Allow `attachments_inline` on send, reply, and save_draft.                                             |
+| `enable_pgp_decryption`      | `false`  | Allow local stdio reads to decrypt top-level OpenPGP/MIME using GnuPG.                                 |
 | `allowed_recipients`         | `[]`     | Exact addresses or globs; `*` explicitly allows all; empty denies sending and recipient-bound saves.   |
 | `allowed_senders`            | `[]`     | Incoming `From` patterns; empty does not restrict reading.                                             |
 | `report_blocked_mutations`   | `false`  | Report blocked message IDs instead of returning privacy-preserving no-ops.                             |
@@ -795,6 +828,23 @@ In managed mode, enable attachment content transfer with
 it with `mcp-email-server config policy`. The current managed policy is applied
 when each account is resolved, independently of `enable_attachment_download`;
 legacy TOML and environment flags do not override it.
+
+### Local PGP/MIME decryption
+
+Install GnuPG so `gpg` (on Windows, `gpg.exe`) is on the absolute PATH of the
+MCP server process. Use the same local user and GnuPG home that can decrypt your
+mail. No key material or passphrase goes in the server configuration.
+
+- **Managed:** Under **Settings → Access & safety**, select **Decrypt PGP/MIME emails
+  locally using GnuPG**, or use `mcp-email-server config update-policy --expected-revision N --enable-pgp-decryption`
+  with the revision from `mcp-email-server config policy`. Use `--disable-pgp-decryption` to turn it off.
+- **Legacy:** Set `enable_pgp_decryption = true` at the top level of the TOML file
+  or set `MCP_EMAIL_SERVER_ENABLE_PGP_DECRYPTION=true` in the server environment
+  and restart. A reviewed legacy import may bring this policy into managed mode.
+
+This global setting applies to all configured accounts on local MCP stdio.
+SSE and Streamable HTTP continue returning the original encrypted view.
+See [decrypted mail and client trust](security.md#decrypted-mail-and-client-trust).
 
 See [Security](security.md) before enabling attachment downloads or applying
 allowlists.
@@ -821,6 +871,7 @@ after changing legacy TOML.
 | Variable                                     | Default                   | Required | Description                                                                                                                                 |
 | -------------------------------------------- | ------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
 | `MCP_EMAIL_SERVER_ACCOUNT_NAME`              | `default`                 | No       | Account identifier used by MCP tools.                                                                                                       |
+| `MCP_EMAIL_SERVER_ALLOWED_FROM_ADDRESSES`    | Empty                     | No       | Comma-separated sender addresses or patterns for the environment account; each inherits its display name.                                   |
 | `MCP_EMAIL_SERVER_FULL_NAME`                 | Email local part          | No       | Display name used in outgoing messages.                                                                                                     |
 | `MCP_EMAIL_SERVER_EMAIL_ADDRESS`             | None                      | Yes      | Account email address.                                                                                                                      |
 | `MCP_EMAIL_SERVER_USER_NAME`                 | Email address             | No       | Shared IMAP and SMTP username.                                                                                                              |
@@ -856,6 +907,7 @@ values are treated as false. Do not add surrounding whitespace to these values.
 | `MCP_EMAIL_SERVER_ENABLE_ATTACHMENT_CONTENT`        | `false`                                  | Override attachment MCP-content transfer access. Also enables `read_attachment`.                                                                                                                                  |
 | `MCP_EMAIL_SERVER_ENABLE_ATTACHMENT_READ`           | `false`                                  | Allow `read_attachment` (JSON text or chunked base64). Honored in legacy settings and, because the managed catalog has no separate column, also at read resolution in managed mode.                               |
 | `MCP_EMAIL_SERVER_ENABLE_INLINE_ATTACHMENTS`        | `false`                                  | Allow base64 `attachments_inline` on `send_email`, `reply_email`, and `save_draft`.                                                                                                                               |
+| `MCP_EMAIL_SERVER_ENABLE_PGP_DECRYPTION`            | `false`                                  | Override local PGP/MIME decryption for legacy stdio.                                                                                                                                                              |
 | `MCP_EMAIL_SERVER_MAX_ATTACHMENT_BYTES`             | `26214400`                               | Per-file cap for path and inline attachments. Cannot exceed 25 MiB.                                                                                                                                               |
 | `MCP_EMAIL_SERVER_MAX_TOTAL_ATTACHMENT_BYTES`       | `52428800`                               | Combined cap for path and inline attachments. Cannot exceed 50 MiB.                                                                                                                                               |
 | `MCP_EMAIL_SERVER_ATTACHMENT_READ_TIMEOUT_SECONDS`  | `20`                                     | Worker-thread budget for `read_attachment` text extraction, from 1 to 120 seconds.                                                                                                                                |

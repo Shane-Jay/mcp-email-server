@@ -93,6 +93,8 @@ potentially destructive, non-idempotent, open-world mutation.
 
 ## Agent Discovery and Tool Hints
 
+Account discovery and account resources expose `allowed_from_addresses`. All four compose tools accept an optional bare `from_address` per spec 07. Denial directs the caller to omit the override, discover permitted senders, or request user-operated setup.
+
 Account discovery projects configuration models into one explicit non-secret
 DTO. Each item contains only `account_name`, `account_type`, `description`, an
 optional email identity, and `can_receive`/`can_send` capabilities. Description
@@ -220,6 +222,20 @@ catalog serialization, malformed and oversized recovery, invocation,
 cancellation, idle and in-flight EOF, runtime cleanup, and stdout purity in
 addition to direct Python tests.
 
+`EmailBodyResponse` adds an optional `pgp_status` output field with values
+`decrypted`, `disabled`, and `unavailable`; ordinary mail omits it. Spec 06 owns
+PGP/MIME result semantics. No input, tool identity, or catalog visibility changes.
+
+`get_emails_content` also exposes an additive `calendar_events` output list on
+`EmailBodyResponse`; omit it when empty. The schema describes `CalendarEvent`
+scheduling fields, time-zone labels, attendees, and meeting URLs. Spec 06 owns
+observation scope, ordering, bounds, and decryption behavior. No input or
+mutation changes are required.
+
+`get_emails_content` accepts optional `include_html` (default `false`) and adds
+optional `html_body` to each `EmailBodyResponse`. The existing plain-text `body`
+and tool annotations are unchanged. Spec 06 owns selection, omission, and bounds.
+
 ## Compatibility and Evolution
 
 A public catalog change requires:
@@ -248,7 +264,10 @@ inputs, and are serialized as `null` when absent. Metadata-list output remains
 unchanged, so the addition does not imply indexed or persisted thread headers.
 Exact catalog, direct application, raw stdio, and GreenMail tests cover the new
 result shape. Clients that reject unknown output fields must update their result
-type before consuming this catalog revision.
+type before consuming this catalog revision. The optional `include_headers`
+argument and additive `headers` result are defined by the body-read contract in
+[spec 06](06-mail-read-model-and-metadata-index.md#body-retrieval). They leave the
+mutation annotation and authorization unchanged.
 
 This delivery adds no `ui://` resources, MCP App metadata, embedded-app CSP, or
 host bridge calls. `get_attachment_content` is a transport-neutral MCP read tool

@@ -1,3 +1,8 @@
+---
+title: "Operations: Self-Hosted Synology Docker and NAS Deploy"
+description: "Run the self-hosted email MCP server container on Synology or any Docker host with bearer-token HTTP, secrets, and safe LAN access."
+---
+
 # Operations / 运维手册
 
 Self-hosted IMAP/SMTP MCP server on a NAS (Synology Docker / Container Manager)

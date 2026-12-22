@@ -24,6 +24,7 @@ from mcp_email_server.application.mutation_policy import (
     require_append_permissions,
     require_mutation,
 )
+from mcp_email_server.application.senders import SenderEntries, resolve_sender, validate_from_address
 from mcp_email_server.imap_keywords import ImapKeywordRegistry
 
 MutationStatus = Literal["succeeded", "failed", "unknown"]
@@ -69,9 +70,16 @@ class MutationAccountSnapshot:
     # Required, not defaulted: an authority that forgets to state the capability
     # must fail loudly instead of silently opting into send.
     can_send: bool
+    email_address: str = field(kw_only=True)
+    full_name: str = field(kw_only=True)
+    allowed_from_addresses: SenderEntries = field(default=(), kw_only=True)
+
     tag_registry: ImapKeywordRegistry = field(default_factory=ImapKeywordRegistry)
     allowed_mutations: tuple[MutationClass, ...] = DEFAULT_ALLOWED_MUTATIONS
     drafts_mailbox: str | None = None
+
+    def sender(self, requested: str | None) -> tuple[str, str]:
+        return resolve_sender(requested, self.email_address, self.full_name, self.allowed_from_addresses)
 
 
 @dataclass(frozen=True)
@@ -353,12 +361,15 @@ class ComposeCommand:
     references: str | None = None
     html_body: str | None = None
     inline_attachments: tuple[InlineAttachment, ...] = ()
+    from_address: str | None = field(default=None, kw_only=True)
 
     def validate(self) -> None:
         self._validate_compose()
 
     def _validate_compose(self, *, allow_recipientless: bool = False) -> None:
         _validate_account_name(self.account_name)
+        if self.from_address is not None:
+            validate_from_address(self.from_address)
         _validate_recipients((*self.recipients, *self.cc, *self.bcc), allow_empty=allow_recipientless)
         _validate_content(self.subject, self.body, self.attachments)
         _validate_optional_html_body(self.html_body)
@@ -554,7 +565,8 @@ class MutationProvider(Protocol):
     async def save_sent_copy(
         self,
         sent_message: object,
-        bcc: tuple[str, ...],
+        command: ComposeCommand,
+        account: MutationAccountSnapshot,
     ) -> SentCopyMutationOutcome: ...
 
     async def fetch_forward_source(
@@ -866,7 +878,8 @@ def _recipient_policy_allows(recipient: str, allowed: tuple[str, ...]) -> bool:
     )
 
 
-def _validate_recipient_policy(command: ComposeCommand, account: MutationAccountSnapshot) -> None:
+def _validate_compose_policy(command: ComposeCommand, account: MutationAccountSnapshot) -> None:
+    account.sender(command.from_address)
     blocked = [
         recipient
         for recipient in (*command.recipients, *command.cc, *command.bcc)
@@ -1066,7 +1079,7 @@ class _MutationWorkflow:
         self,
         account: MutationAccountSnapshot,
         delivery: DeliveryMutationOutcome,
-        bcc: tuple[str, ...],
+        command: ComposeCommand,
     ) -> SendMutationOutcome:
         """Attach the independent Sent copy to already-authoritative delivery.
 
@@ -1103,7 +1116,9 @@ class _MutationWorkflow:
             # failure before opening the independent copy cannot erase it.
             return completed(SentCopyMutationOutcome("failed", detail="sent-copy-unavailable"))
         try:
-            sent_copy = await _bounded_provider_effect(sent_access.provider.save_sent_copy(delivery.sent_message, bcc))
+            sent_copy = await _bounded_provider_effect(
+                sent_access.provider.save_sent_copy(delivery.sent_message, command, account)
+            )
         except PermissionError:
             return completed(SentCopyMutationOutcome("failed", detail="mutation-policy"))
         except MutationProviderError:
@@ -1224,10 +1239,10 @@ class SaveToMailboxService(_MutationWorkflow):
         command.validate()
         account = self._resolve(command.account_name)
         require_append_permissions(account.allowed_mutations, command.flags)
-        _validate_recipient_policy(command, account)
+        _validate_compose_policy(command, account)
         access = self._open(account)
         require_append_permissions(access.account.allowed_mutations, command.flags)
-        _validate_recipient_policy(command, access.account)
+        _validate_compose_policy(command, access.account)
         _preflight_attachment_sizes(
             command.attachments,
             inline_bytes=sum(len(item.payload) for item in command.inline_attachments),
@@ -1266,9 +1281,10 @@ class SaveDraftService(_MutationWorkflow):
         command.validate()
         account = self._resolve(command.account_name)
         require_mutation(account.allowed_mutations, "draft")
-        _validate_recipient_policy(command, account)
+        _validate_compose_policy(command, account)
         access = self._open(account)
         require_mutation(access.account.allowed_mutations, "draft")
+        _validate_compose_policy(command, access.account)
         mailbox = access.account.drafts_mailbox
         if mailbox is None:
             mailbox = await _bounded_provider_effect(access.provider.find_drafts_mailbox())
@@ -1278,7 +1294,7 @@ class SaveDraftService(_MutationWorkflow):
         require_mutation(access.account.allowed_mutations, "draft")
         if access.account.drafts_mailbox != account.drafts_mailbox:
             raise PermissionError("Draft mailbox authority changed; retry")
-        _validate_recipient_policy(command, access.account)
+        _validate_compose_policy(command, access.account)
         _preflight_attachment_sizes(
             command.attachments,
             inline_bytes=sum(len(item.payload) for item in command.inline_attachments),
@@ -1474,11 +1490,11 @@ class SendService(_MutationWorkflow):
         # In compatibility mode the outgoing open does not itself enforce role
         # presence, so both submission workflows check the same non-secret flag.
         self._require_send_capability(account)
-        _validate_recipient_policy(command, account)
+        _validate_compose_policy(command, account)
         access = self._open(account, purpose="outgoing")
         require_mutation(access.account.allowed_mutations, "send")
         self._require_send_capability(access.account)
-        _validate_recipient_policy(command, access.account)
+        _validate_compose_policy(command, access.account)
         _preflight_attachment_sizes(
             command.attachments,
             inline_bytes=sum(len(item.payload) for item in command.inline_attachments),
@@ -1489,7 +1505,7 @@ class SendService(_MutationWorkflow):
             )
         except TimeoutError:
             return self._delivery_timeout(command)
-        return await self._complete_send(account, delivery, command.bcc)
+        return await self._complete_send(access.account, delivery, command)
 
 
 class ForwardService(_MutationWorkflow):
@@ -1502,11 +1518,11 @@ class ForwardService(_MutationWorkflow):
         # non-secret authority evidence, so the outgoing secret stays unresolved
         # until the submission effect itself opens the outgoing provider.
         self._require_send_capability(account)
-        _validate_recipient_policy(command, account)
+        _validate_compose_policy(command, account)
         incoming = self._open(account, purpose="incoming")
         require_mutation(incoming.account.allowed_mutations, "send")
         self._require_send_capability(incoming.account)
-        _validate_recipient_policy(command, incoming.account)
+        _validate_compose_policy(command, incoming.account)
         try:
             source = await _bounded_provider_effect(incoming.provider.fetch_forward_source(command, incoming.account))
         except TimeoutError:
@@ -1535,14 +1551,14 @@ class ForwardService(_MutationWorkflow):
         # distinguish a newly blocked retained source from a missing message.
         _validate_forward_sender_policy(forwarded, source, access.account)
         self._require_send_capability(access.account)
-        _validate_recipient_policy(forwarded, access.account)
+        _validate_compose_policy(forwarded, access.account)
         try:
             delivery = _validate_delivery_result(
                 await _bounded_provider_effect(access.provider.forward(forwarded, source, access.account))
             )
         except TimeoutError:
             return self._delivery_timeout(forwarded)
-        return await self._complete_send(account, delivery, forwarded.bcc)
+        return await self._complete_send(access.account, delivery, forwarded)
 
 
 @dataclass(frozen=True)

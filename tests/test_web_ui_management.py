@@ -268,6 +268,7 @@ async def test_update_account_and_policy_requests_include_tags_and_attachment_co
         revision=8,
         enable_attachment_download=False,
         enable_attachment_content=True,
+        enable_pgp_decryption=True,
         allowed_recipients=(),
         allowed_senders=(),
         report_blocked_mutations=False,
@@ -293,6 +294,7 @@ async def test_update_account_and_policy_requests_include_tags_and_attachment_co
                     "user_name": "alice@example.test",
                 },
                 outgoing=None,
+                allowed_from_addresses=[{"address": "SUPPORT@example.test", "full_name": "Support"}],
                 tags=[{"name": "triage", "keyword": "$Triage", "writable": True}],
             ),
         )
@@ -303,6 +305,7 @@ async def test_update_account_and_policy_requests_include_tags_and_attachment_co
                 expected_revision=7,
                 enable_attachment_download=False,
                 enable_attachment_content=True,
+                enable_pgp_decryption=True,
                 allowed_recipients=[],
                 allowed_senders=[],
                 report_blocked_mutations=False,
@@ -312,6 +315,7 @@ async def test_update_account_and_policy_requests_include_tags_and_attachment_co
         await client.aclose()
 
     assert updated_account.status_code == 200, updated_account.text
+    assert management.accounts.update.call_args.args[0].allowed_from_addresses[0].address == "support@example.test"
     assert updated_account.json()["tags"] == [
         {
             "name": "triage",
@@ -327,6 +331,7 @@ async def test_update_account_and_policy_requests_include_tags_and_attachment_co
     policy = management.policy.update.call_args.args[0]
     assert policy.enable_attachment_download is False
     assert policy.enable_attachment_content is True
+    assert policy.enable_pgp_decryption is True
 
 
 @pytest.mark.asyncio

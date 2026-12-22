@@ -10,12 +10,22 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from mcp_email_server.application.senders import environment_sender_entries
 from mcp_email_server.log import log_safe_failure, log_unreadable_secret_file, logger
 from mcp_email_server.provider_presets import ProviderPreset, get_provider_preset, normalize_preset_name
 from mcp_email_server.secrets_io import SecretFileError, read_secret_from_env
 
 _PREFIX = "MCP_EMAIL_SERVER_"
 _ACCOUNT_PREFIX = "MCP_EMAIL_SERVER_ACCOUNT_"
+
+
+class InvalidSenderEntriesError(ValueError):
+    """An environment allowed-from list is syntactically invalid.
+
+    Unlike other malformed optional account values, sender policy errors must
+    reach the caller instead of silently skipping the account or falling back
+    to stored TOML settings.
+    """
 
 
 def _parse_bool(value: str | None, default: bool) -> bool:
@@ -61,6 +71,8 @@ def collect_account_kwargs(prefix: str, *, account_name: str | None = None) -> d
         # this account; other accounts still load.
         log_unreadable_secret_file(account_name or prefix, str(exc))
         return None
+    except InvalidSenderEntriesError:
+        raise
     except (ValueError, TypeError) as exc:
         log_safe_failure("Failed to parse email account environment variables", exc)
         return None
@@ -143,6 +155,12 @@ def _collect_account_kwargs(prefix: str, *, account_name: str | None = None) -> 
     drafts = _env("DRAFTS_MAILBOX", prefix)
     if drafts:
         values["drafts_mailbox"] = drafts
+    allowed_from = _env("ALLOWED_FROM_ADDRESSES", prefix)
+    if allowed_from is not None:
+        try:
+            values["allowed_from_addresses"] = environment_sender_entries(allowed_from)
+        except ValueError as exc:
+            raise InvalidSenderEntriesError(str(exc)) from exc
     id_mode = _env("IMAP_ID_MODE", prefix)
     if id_mode:
         values["imap_id_mode"] = id_mode.strip().casefold()

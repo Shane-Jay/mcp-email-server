@@ -147,8 +147,12 @@ jobs:
         run: make test-e2e
 
   windows-native:
-    name: Native Windows NTFS security and full runtime
+    name: ${{ matrix.python-version == '3.13' && 'Native Windows NTFS security and full runtime' || 'Native Windows NTFS security and full runtime (3.15)' }}
     runs-on: windows-latest
+    strategy:
+      matrix:
+        python-version: ["3.13", "3.15"]
+      fail-fast: false
     timeout-minutes: 20
     permissions:
       contents: read
@@ -164,22 +168,65 @@ jobs:
       - name: Set up the environment
         uses: ./.github/actions/setup-python-env
         with:
-          python-version: "3.13"
+          python-version: ${{ matrix.python-version }}
 
       - name: Prepare a protected Windows test workspace
         run: |
-          uv run --python 3.13 python - <<'PY'
+          uv run --python ${{ matrix.python-version }} python - <<'PY'
           import os
+          import tempfile
           from pathlib import Path
+
+          import pywintypes
+          import win32api
+          import win32con
+          import win32file
 
           from mcp_email_server.windows_security import ensure_private_parent
 
-          container = Path(os.environ["RUNNER_TEMP"]) / "mcp-email-server-tests"
+          default_temp = Path(tempfile.gettempdir())
+          bases = [os.environ.get(name) for name in ("RUNNER_TEMP", "TEMP", "TMP")]
+          bases.append(default_temp)
+          if local_app_data := os.environ.get("LOCALAPPDATA"):
+              bases.append(Path(local_app_data) / "Temp")
+          candidates = dict.fromkeys(Path(os.path.abspath(base)) for base in bases if base)
+
+          volumes = {}
+
+          def is_fixed_ntfs(base):
+              root = os.path.splitdrive(os.path.abspath(base))[0].upper() + "\\"
+              if root not in volumes:
+                  try:
+                      drive_type = win32file.GetDriveType(root)
+                      volumes[root] = (
+                          win32api.GetVolumeInformation(root)[4].upper()
+                          if drive_type == win32con.DRIVE_FIXED
+                          else f"non-fixed drive type {drive_type}"
+                      )
+                  except pywintypes.error as exc:
+                      volumes[root] = f"volume probe failed: {exc}"
+              return volumes[root] == "NTFS"
+
+          def inspected_volumes():
+              return ", ".join(f"{root} ({status})" for root, status in volumes.items())
+
+          base = next((candidate for candidate in candidates if is_fixed_ntfs(candidate)), None)
+          if base is None:
+              raise SystemExit(
+                  f"No local fixed NTFS volume for the Windows test workspace. Inspected: {inspected_volumes()}"
+              )
+
+          container = base / "mcp-email-server-tests"
           ensure_private_parent(container / "placeholder")
           values = {
               "MCP_EMAIL_SERVER_CONFIG_PATH": (container / "config.toml").as_posix(),
               "MCP_EMAIL_SERVER_WINDOWS_PYTEST_ROOT": (container / "pytest").as_posix(),
           }
+          if not is_fixed_ntfs(default_temp):
+              temp = container / "tmp"
+              ensure_private_parent(temp / "placeholder")
+              values.update(TEMP=temp.as_posix(), TMP=temp.as_posix())
+          print(f"NTFS test workspace: {container} (inspected: {inspected_volumes()})")
           with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as environment:
               for key, value in values.items():
                   environment.write(f"{key}={value}\n")
@@ -187,22 +234,22 @@ jobs:
 
       - name: Run the full Python suite on Windows
         run: >-
-          uv run --python 3.13 python -m pytest --no-cov
+          uv run --python ${{ matrix.python-version }} python -m pytest --no-cov
           --basetemp "$MCP_EMAIL_SERVER_WINDOWS_PYTEST_ROOT" tests
 
       - name: Re-run native NTFS security cases with explicit reporting
         run: >-
-          uv run --python 3.13 python -m pytest --no-cov -vv
+          uv run --python ${{ matrix.python-version }} python -m pytest --no-cov -vv
           --basetemp "$MCP_EMAIL_SERVER_WINDOWS_PYTEST_ROOT" tests/test_windows_security.py
 
       - name: Check typing with Windows-only dependencies installed
-        run: uv run --python 3.13 python -m pyright
+        run: uv run --python ${{ matrix.python-version }} python -m pyright
 
   tests-and-type-check:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.11", "3.12", "3.13", "3.14"]
+        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
       fail-fast: false
     defaults:
       run:

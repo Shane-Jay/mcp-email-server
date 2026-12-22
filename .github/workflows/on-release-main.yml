@@ -41,7 +41,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.11", "3.12", "3.13", "3.14"]
+        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
       fail-fast: false
     steps:
       - name: Check out exact release source
@@ -126,6 +126,7 @@ jobs:
             dist/*
             dist.sha256
 
-      # Intentionally no PyPI publish and no push to the upstream GHCR namespace.
+      # Intentionally no PyPI publish, no push to the upstream GHCR namespace,
+      # and no MCP Registry publish for this fork.
       # Container images for this fork go to ghcr.io/${{ github.repository }}
       # via .github/workflows/publish-image.yml.

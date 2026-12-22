@@ -30,6 +30,7 @@ from mcp_email_server.application.mutation_policy import (
     parse_mutations,
     validate_mutations,
 )
+from mcp_email_server.application.senders import SenderEntries
 from mcp_email_server.bootstrap import (
     Bootstrap,
     Mode,
@@ -222,13 +223,15 @@ def compose_legacy_policy_environment(
     *,
     enable_attachment_download: bool,
     enable_attachment_content: bool,
+    enable_pgp_decryption: bool,
     allowed_recipients: Iterable[str],
     allowed_senders: Iterable[str],
     report_blocked_mutations: bool,
-) -> tuple[bool, bool, list[str], list[str], bool]:
+) -> tuple[bool, bool, bool, list[str], list[str], bool]:
     """Apply legacy policy environment precedence without resolving credentials."""
     attachment_download_value = os.getenv("MCP_EMAIL_SERVER_ENABLE_ATTACHMENT_DOWNLOAD")
     attachment_content_value = os.getenv("MCP_EMAIL_SERVER_ENABLE_ATTACHMENT_CONTENT")
+    pgp_value = os.getenv("MCP_EMAIL_SERVER_ENABLE_PGP_DECRYPTION")
     report_value = os.getenv("MCP_EMAIL_SERVER_REPORT_BLOCKED_MUTATIONS")
     recipients_value = os.getenv("MCP_EMAIL_SERVER_ALLOWED_RECIPIENTS")
     senders_value = os.getenv("MCP_EMAIL_SERVER_ALLOWED_SENDERS")
@@ -239,6 +242,7 @@ def compose_legacy_policy_environment(
         _parse_bool_env(attachment_content_value, False)
         if attachment_content_value is not None
         else enable_attachment_content,
+        _parse_bool_env(pgp_value, False) if pgp_value is not None else enable_pgp_decryption,
         normalize_recipient_patterns(recipients_value.split(","))
         if recipients_value is not None
         else normalize_recipient_patterns(allowed_recipients),
@@ -432,6 +436,7 @@ class EmailSettings(AccountAttributes):
     save_to_sent: bool = True  # Save sent emails to IMAP Sent folder
     sent_folder_name: str | None = None  # Override Sent folder name (auto-detect if None)
     tags: tuple[ImapKeywordTag, ...] = ()
+    allowed_from_addresses: SenderEntries = ()
     allowed_mutations: list[MutationClass] | None = None
     drafts_mailbox: str | None = None
     allow_protocol_commands: bool = False
@@ -485,6 +490,7 @@ class EmailSettings(AccountAttributes):
         smtp_password: str | None = None,
         save_to_sent: bool = True,
         sent_folder_name: str | None = None,
+        allowed_from_addresses: SenderEntries = (),
         allowed_mutations: list[MutationClass] | None = None,
         drafts_mailbox: str | None = None,
         allow_protocol_commands: bool = False,
@@ -527,6 +533,7 @@ class EmailSettings(AccountAttributes):
             ),
             save_to_sent=save_to_sent,
             sent_folder_name=sent_folder_name,
+            allowed_from_addresses=allowed_from_addresses,
             allowed_mutations=allowed_mutations,
             drafts_mailbox=drafts_mailbox,
             allow_protocol_commands=allow_protocol_commands,
@@ -573,6 +580,7 @@ class EmailSettings(AccountAttributes):
                 drafts_mailbox=kwargs.get("drafts_mailbox"),
                 allow_protocol_commands=bool(kwargs.get("allow_protocol_commands", False)),
                 allowed_mutations=allowed_mutations,
+                allowed_from_addresses=kwargs.get("allowed_from_addresses", ()),
                 imap_search_mode=kwargs.get("imap_search_mode"),
                 imap_id_mode=kwargs.get("imap_id_mode"),
             )
@@ -653,6 +661,7 @@ class Settings(BaseSettings):
     enable_attachment_content: bool = False
     enable_attachment_read: bool = False
     enable_inline_attachments: bool = False
+    enable_pgp_decryption: bool = False
     allowed_mutations: list[MutationClass] = Field(default_factory=lambda: list(DEFAULT_ALLOWED_MUTATIONS))
     allowed_recipients: list[str] = []
     allowed_senders: list[str] = []
@@ -722,12 +731,14 @@ class Settings(BaseSettings):
         (
             self.enable_attachment_download,
             self.enable_attachment_content,
+            self.enable_pgp_decryption,
             self.allowed_recipients,
             self.allowed_senders,
             self.report_blocked_mutations,
         ) = compose_legacy_policy_environment(
             enable_attachment_download=self.enable_attachment_download,
             enable_attachment_content=self.enable_attachment_content,
+            enable_pgp_decryption=self.enable_pgp_decryption,
             allowed_recipients=self.allowed_recipients,
             allowed_senders=self.allowed_senders,
             report_blocked_mutations=self.report_blocked_mutations,

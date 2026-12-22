@@ -26,6 +26,15 @@ class ApplicationLimits:
     aggregate_body_bytes: int = 50 * 1_024 * 1_024
     header_bytes: int = 64 * 1_024
     aggregate_header_bytes: int = 4 * 1_024 * 1_024
+    content_header_name_bytes: int = 128
+    content_header_names: int = 32
+    content_header_occurrences: int = 256
+    calendar_part_bytes: int = 1 * 1_024 * 1_024
+    calendar_events: int = 20
+    calendar_attendees: int = 50
+    calendar_meeting_urls: int = 20
+    calendar_scalar_chars: int = 1_000
+    calendar_description_chars: int = 4_000
     metadata_candidates: int = 10_000
     metadata_snapshot_rows: int = 1_000
     attachments: int = 20
@@ -220,8 +229,14 @@ def validate_optional_controlled_string(
     )
 
 
+def validate_serialized_result_length(length: int) -> None:
+    """Reject a byte length above the shared serialized result ceiling."""
+
+    if length > APPLICATION_LIMITS.serialized_response_bytes:
+        raise ValueError(f"serialized result exceeds {APPLICATION_LIMITS.serialized_response_bytes} bytes")
+
+
 def validate_serialized_result(serialized: bytes) -> None:
     """Reject a canonically encoded application result above the shared ceiling."""
 
-    if len(serialized) > APPLICATION_LIMITS.serialized_response_bytes:
-        raise ValueError(f"serialized result exceeds {APPLICATION_LIMITS.serialized_response_bytes} bytes")
+    validate_serialized_result_length(len(serialized))
