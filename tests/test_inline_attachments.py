@@ -15,7 +15,7 @@ from mcp_email_server.application.mutations import (
     SendMutationOutcome,
     SentCopyMutationOutcome,
     TargetMutationOutcome,
-    _validate_recipient_policy,
+    _validate_compose_policy,
 )
 from mcp_email_server.emails.classic import EmailClient
 from mcp_email_server.imap_keywords import ImapKeywordRegistry
@@ -122,6 +122,8 @@ def test_recipient_allowlist_still_denies_inline_compose() -> None:
     )
     account = MutationAccountSnapshot(
         account_name="work",
+        email_address="alice@example.test",
+        full_name="Alice",
         mode="legacy",
         allowed_senders=(),
         allowed_recipients=("alice@example.test",),
@@ -130,7 +132,7 @@ def test_recipient_allowlist_still_denies_inline_compose() -> None:
         tag_registry=ImapKeywordRegistry(),
     )
     with pytest.raises(RecipientPolicyDeniedError):
-        _validate_recipient_policy(command, account)
+        _validate_compose_policy(command, account)
 
 
 @pytest.mark.asyncio

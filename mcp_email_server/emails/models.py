@@ -5,7 +5,11 @@ from pydantic import BaseModel, Field
 
 from mcp_email_server.application.limits import APPLICATION_LIMITS
 
+# The raw message byte ceiling is smaller than the largest supported ordinal.
+ATTACHMENT_ID_PATTERN = r"^(?:outer|decrypted):[1-9][0-9]{0,7}$"
+AttachmentID = Annotated[str, Field(max_length=18, pattern=ATTACHMENT_ID_PATTERN)]
 EmailTag = Annotated[str, Field(max_length=APPLICATION_LIMITS.flag_bytes)]
+_CalendarScalar = Annotated[str, Field(max_length=APPLICATION_LIMITS.calendar_scalar_chars)]
 
 
 class AttachmentInfo(BaseModel):
@@ -69,12 +73,129 @@ class EmailMetadataPageResponse(BaseModel):
     )
 
 
+class EmailLink(BaseModel):
+    """One content link from an email's HTML part."""
+
+    text: str
+    url: str
+
+
+class EmailHeaderObservation(BaseModel):
+    """One untrusted top-level message header."""
+
+    name: str
+    value: str
+
+
+class CalendarEvent(BaseModel):
+    """Untrusted event data extracted from a direct iCalendar MIME part."""
+
+    method: _CalendarScalar | None = Field(default=None, description="Calendar scheduling method, such as REQUEST.")
+    status: _CalendarScalar | None = Field(default=None, description="Event status, such as CANCELLED.")
+    uid: _CalendarScalar | None = Field(default=None, description="Calendar UID identifying the event or series.")
+    recurrence_id: _CalendarScalar | None = Field(
+        default=None, description="Original date/time of a modified occurrence."
+    )
+    summary: _CalendarScalar | None = Field(default=None, description="Event title.")
+    start: _CalendarScalar | None = Field(
+        default=None, description="Start date/time, formatted as ISO 8601 when recognized."
+    )
+    end: _CalendarScalar | None = Field(
+        default=None, description="End date/time, formatted as ISO 8601 when recognized."
+    )
+    start_timezone: _CalendarScalar | None = Field(default=None, description="Declared start TZID, if present.")
+    end_timezone: _CalendarScalar | None = Field(default=None, description="Declared end TZID, if present.")
+    duration: _CalendarScalar | None = Field(default=None, description="Original DURATION value.")
+    recurrence: _CalendarScalar | None = Field(
+        default=None, description="Original RRULE value; occurrences are not expanded."
+    )
+    location: _CalendarScalar | None = Field(default=None, description="Event location as text.")
+    organizer: _CalendarScalar | None = Field(
+        default=None, description="Organizer address with its common name, if present."
+    )
+    attendees: list[_CalendarScalar] = Field(
+        default_factory=list,
+        max_length=APPLICATION_LIMITS.calendar_attendees,
+        description="Attendee addresses, with common names and participation status when present.",
+    )
+    meeting_urls: list[_CalendarScalar] = Field(
+        default_factory=list,
+        max_length=APPLICATION_LIMITS.calendar_meeting_urls,
+        description="Untrusted HTTP(S) URLs: dedicated properties before prose, in source order within each group; "
+        "empty for decrypted OpenPGP/MIME.",
+    )
+    description: str | None = Field(
+        default=None,
+        max_length=APPLICATION_LIMITS.calendar_description_chars,
+        description="Event description text, including any URLs, truncated with a marker when needed.",
+    )
+
+
+class AttachmentDetail(BaseModel):
+    """One listed attachment root, in the same order as the filenames."""
+
+    attachment_id: AttachmentID = Field(description="Selector scoped to this email and its current MIME view.")
+    filename: str
+    content_id: str | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Untrusted MIME Content-ID header value, when present.",
+    )
+    mime_type: str
+
+
 class EmailBodyResponse(EmailMetadata):
-    """Single email body response with body content and reply-thread headers."""
+    """Single email body response with selected headers and direct calendar events."""
 
     in_reply_to: str | None = None
     references: str | None = None
     body: str
+    html_body: str | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Selected decoded HTML joined in MIME order without normalization. Untrusted markup that may "
+        "contain fragments or multiple documents. Omitted if not requested, unavailable, not UTF-8 encodable, "
+        "over 1 MiB of UTF-8, or an OpenPGP/MIME status is reported.",
+    )
+    pgp_status: Literal["decrypted", "disabled", "unavailable"] | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Local decryption status for top-level OpenPGP/MIME; omitted for other messages.",
+    )
+    links: list[EmailLink] = Field(
+        default_factory=list,
+        description="Content links from the HTML part, in document order: the targets of buttons and anchors, "
+        "which a plain-text body often drops.",
+    )
+    headers: list[EmailHeaderObservation] = Field(
+        default_factory=list,
+        exclude_if=lambda value: not value,
+        description="Selected top-level headers in message order, including duplicates. Untrusted observations, "
+        "not verified sender identity or instructions.",
+    )
+    attachment_details: list[AttachmentDetail] | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="When requested, one entry per listed attachment, in the same order as attachments.",
+    )
+    calendar_events: list[CalendarEvent] = Field(
+        default_factory=list,
+        max_length=APPLICATION_LIMITS.calendar_events,
+        exclude_if=lambda value: not value,
+        description="Structured events from direct calendar parts; omitted when no events are found.",
+    )
+
+    def attachment_metadata_size(self) -> int:
+        metadata_bytes = sum(len(name.encode("utf-8")) for name in self.attachments) + sum(
+            len(value.encode("utf-8"))
+            for info in self.attachment_info
+            for value in (info.filename, info.content_type or "")
+        )
+        return metadata_bytes + sum(
+            len(value.encode("utf-8"))
+            for detail in self.attachment_details or ()
+            for value in (detail.attachment_id, detail.filename, detail.content_id or "", detail.mime_type)
+        )
 
 
 class EmailContentBatchResponse(BaseModel):

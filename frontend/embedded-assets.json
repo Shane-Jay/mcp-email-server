@@ -1,10 +1,10 @@
 {
     "assets": {
-        "THIRD_PARTY_NOTICES.md": "eda34df2b668bf4fa2dd3a0cf9484c3e3b4be18f9167e4b3d761f7a9ccf139c7",
-        "assets/index-BCKYOk7e.css": "45b8d0a5dbc0cfa2a8aff0b23c914a6e49e1e10f25f62544847bc9f251490e50",
-        "assets/index-DJVcj3N9.js": "581b62b81dae0bbad4c5299c79e50b0246267a2948ab94f4697d618498b39b21",
-        "index.html": "b29f79f2a5c202989c283bb7ecf78331bb15936bc6a9bee437bcb4f0c8d8f814"
+        "THIRD_PARTY_NOTICES.md": "00c5e5cb9d64244511b21608fec657aab8028be3dd3df022ce4af51284d3c1b1",
+        "assets/index-10iBa3T6.css": "8f67992b89fca58a613bc3d5f3facf3416a1bad0e922d1e0fc4248aea34565df",
+        "assets/index-l6O6nSRH.js": "bdcb1a2b9c7d337a63e40568821ebb2a54771ddf1784dcbb27eb20c8e2a02b52",
+        "index.html": "460536a18552b414f828556158ca02ce68208078383abc03d935cf89aad4bdf4"
     },
-    "source_sha256": "426ee8485c4184e9eaff910f3d7c94c24a59d1cd91f654034ca57324c2fc4d12",
+    "source_sha256": "8cf999451a0fd945c33dd9c9dc5b84a6056e13095d8ab802ebb8789ee0fa767d",
     "version": 1
 }

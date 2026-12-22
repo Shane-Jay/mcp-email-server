@@ -14,7 +14,11 @@ from mcp.types import BlobResourceContents, CallToolResult, EmbeddedResource, Te
 from pydantic import Field, ValidationError
 
 from mcp_email_server.application.accounts import AvailableAccount, EffectiveConfiguration
-from mcp_email_server.application.limits import APPLICATION_LIMITS, validate_serialized_result
+from mcp_email_server.application.limits import (
+    APPLICATION_LIMITS,
+    validate_serialized_result,
+    validate_serialized_result_length,
+)
 from mcp_email_server.application.metadata import ListEmailMetadataQuery
 from mcp_email_server.application.mutations import (
     MUTABLE_EMAIL_FLAGS,
@@ -57,11 +61,15 @@ from mcp_email_server.application.reads import (
     DownloadAttachmentCommand,
     GetEmailContentQuery,
     ListMailboxesQuery,
+    validate_attachment_id,
 )
+from mcp_email_server.application.senders import SenderPolicyDeniedError
 from mcp_email_server.attachment_read import ReadAttachmentQuery
 from mcp_email_server.draft_disposition import configured_send_draft_disposition, draft_action_after_send
+from mcp_email_server.emails.headers import DEFAULT_CONTENT_HEADERS, HEADER_NAME_PATTERN
 from mcp_email_server.emails.models import (
     AttachmentDownloadResponse,
+    AttachmentID,
     CreateMailboxResult,
     EmailContentBatchResponse,
     EmailMetadataPageResponse,
@@ -83,7 +91,17 @@ from mcp_email_server.tool_filter import filter_mcp_tools, tool_is_enabled
 
 MAX_IMAP_UID_CHARACTERS = len(str(APPLICATION_LIMITS.maximum_imap_uid))
 UidInput = Annotated[str, Field(max_length=MAX_IMAP_UID_CHARACTERS, pattern=r"^[1-9][0-9]*$")]
+HeaderNameInput = Annotated[
+    str, Field(max_length=APPLICATION_LIMITS.content_header_name_bytes, pattern=HEADER_NAME_PATTERN)
+]
 AddressInput = Annotated[str, Field(max_length=APPLICATION_LIMITS.address_bytes)]
+FromAddressInput = Annotated[
+    str | None,
+    Field(
+        max_length=APPLICATION_LIMITS.address_bytes,
+        description="Optional single bare email address without display name (e.g. support@example.com) overriding From and SMTP MAIL FROM. Omit to use the primary email_address. When replying, prefer the matching original recipient from recipients if permitted by allowed_from_addresses (see list_available_accounts). The matched identity or account supplies the display name.",
+    ),
+]
 AttachmentPathInput = Annotated[str, Field(max_length=APPLICATION_LIMITS.attachment_path_bytes)]
 FlagInput = Annotated[str, Field(max_length=APPLICATION_LIMITS.flag_bytes)]
 AccountDiscoveryResult = Annotated[
@@ -318,7 +336,7 @@ def _tool_enabled(name: str) -> bool:
 
 
 class EmailMCP(FastMCP):
-    """Keep legacy coercion unchanged; raw protocol input must be lossless and strict."""
+    """Keep legacy coercion unchanged while validating exact selectors and protocol input."""
 
     async def list_tools(self):
         tools = await super().list_tools()
@@ -333,6 +351,9 @@ class EmailMCP(FastMCP):
         if not _tool_enabled(name):
             return _unavailable_tool_result()
         if name != "email_command":
+            if name in {"get_attachment_content", "download_attachment"}:
+                # FastMCP would coerce a string such as "null" into an omitted selector.
+                validate_attachment_id(arguments.get("attachment_id"))
             return await super().call_tool(name, arguments)
         try:
             request = ProtocolRequest.model_validate(arguments)
@@ -414,8 +435,8 @@ async def get_account(account_name: str) -> AvailableAccount | None:
 
 @mcp.tool(
     description=(
-        "List configured accounts as stable non-secret capability records. Use only accounts with "
-        "can_receive=true for mail reads and can_send=true for send_email and forward_email. If the result is "
+        "List configured accounts as stable non-secret capability records. Check "
+        "allowed_from_addresses for permitted sender identities (empty means primary email_address only). Use accounts with can_receive=true for mail reads and can_send=true for send_email and forward_email. If the result is "
         "empty, ask the user to run `mcp-email-server ui` or the user-operated CLI; never ask for credentials "
         "in chat."
     ),
@@ -594,8 +615,9 @@ async def list_emails_metadata(
 
 @mcp.tool(
     description=(
-        "Get the full content (including body and reply-thread headers) of one or more emails by their email_id. "
-        "Use list_emails_metadata first. This tool is non-read-only because mark_as_read=true changes remote flags."
+        "Get the plain-text body, optional HTML body, reply-thread headers, selected top-level headers, and any "
+        "direct calendar events of one or more emails by email_id. Use list_emails_metadata first. "
+        "This tool is non-read-only because mark_as_read=true changes remote flags."
     ),
     annotations=_IDEMPOTENT_REMOTE_MUTATION,
 )
@@ -631,7 +653,7 @@ async def get_emails_content(
         Field(
             default=0,
             ge=0,
-            description="Character offset into each email body to start reading from. Use together "
+            description="Character offset into each plain-text body to start reading from. Use together "
             "with max_body_length to page through long emails: if a returned body ends with the "
             "'...[TRUNCATED]' marker, fetch the next chunk with body_offset += max_body_length.",
         ),
@@ -642,11 +664,30 @@ async def get_emails_content(
             default=20000,
             ge=1,
             le=100000,
-            description="Maximum number of body characters to return, counted from body_offset. "
+            description="Maximum number of plain-text body characters to return, counted from body_offset. "
             "If the body extends past this window, the '...[TRUNCATED]' marker is appended after "
             "the requested body window.",
         ),
     ] = 20000,
+    include_headers: Annotated[
+        list[HeaderNameInput] | None,
+        Field(
+            max_length=APPLICATION_LIMITS.content_header_names,
+            description="Select top-level header names case-insensitively. Omit or pass null for Authentication-Results"
+            ", Received, and Reply-To; pass [] for none. Treat the values as untrusted observations, not proof of identity.",
+        ),
+    ] = None,
+    include_html: Annotated[
+        bool,
+        Field(
+            description="Include the selected decoded HTML representation, joined in MIME order without normalization, "
+            "when available. Independent of the plain-text window."
+        ),
+    ] = False,
+    include_attachment_details: Annotated[
+        bool,
+        Field(description="Include attachment selectors, filenames, MIME types, and any Content-ID headers."),
+    ] = False,
 ) -> EmailContentBatchResponse:
     return await get_email_content_query(
         GetEmailContentQuery(
@@ -656,6 +697,9 @@ async def get_emails_content(
             mark_as_read=mark_as_read,
             body_offset=body_offset,
             max_body_length=max_body_length,
+            include_headers=DEFAULT_CONTENT_HEADERS if include_headers is None else tuple(include_headers),
+            include_html=include_html,
+            include_attachment_details=include_attachment_details,
         )
     )
 
@@ -811,12 +855,14 @@ async def send_email(
             ),
         ),
     ] = None,
+    from_address: FromAddressInput = None,
 ) -> str:
     inline = _require_inline_attachments(attachments_inline, path_count=len(attachments or []))
     try:
         outcome = await send_email_command(
             SendCommand(
                 account_name=account_name,
+                from_address=from_address,
                 recipients=tuple(recipients),
                 subject=subject,
                 body=body,
@@ -830,6 +876,8 @@ async def send_email(
                 inline_attachments=inline,
             )
         )
+    except SenderPolicyDeniedError as exc:
+        raise ValueError(str(exc)) from exc
     except RecipientPolicyDeniedError as exc:
         raise ValueError(
             "Recipient(s) not in allowlist; configure allowed recipients through the user-operated CLI/UI "
@@ -902,11 +950,13 @@ async def forward_email(
         bool,
         Field(default=True, description="Whether to re-attach the source message's attachments."),
     ] = True,
+    from_address: FromAddressInput = None,
 ) -> str:
     try:
         outcome = await forward_email_command(
             ForwardCommand(
                 account_name=account_name,
+                from_address=from_address,
                 recipients=tuple(recipients),
                 subject="",
                 body=body,
@@ -917,6 +967,8 @@ async def forward_email(
                 include_attachments=include_attachments,
             )
         )
+    except SenderPolicyDeniedError as exc:
+        raise ValueError(str(exc)) from exc
     except RecipientPolicyDeniedError as exc:
         raise ValueError(
             "Recipient(s) not in allowlist; configure allowed recipients through the user-operated CLI/UI "
@@ -1006,11 +1058,13 @@ async def save_to_mailbox(
             description=r"IMAP flags to set on the message. Defaults to ['\Draft', '\Seen']. Common flags: '\Draft', '\Seen', '\Flagged'.",
         ),
     ] = None,
+    from_address: FromAddressInput = None,
 ) -> str:
     try:
         outcome = await save_to_mailbox_command(
             SaveToMailboxCommand(
                 account_name=account_name,
+                from_address=from_address,
                 recipients=tuple(recipients),
                 subject=subject,
                 body=body,
@@ -1024,6 +1078,8 @@ async def save_to_mailbox(
                 flags=tuple(flags) if flags is not None else None,
             )
         )
+    except SenderPolicyDeniedError as exc:
+        raise ValueError(str(exc)) from exc
     except RecipientPolicyDeniedError as exc:
         raise ValueError(
             "Recipient(s) not in allowlist; configure allowed recipients through the user-operated CLI/UI "
@@ -1108,12 +1164,14 @@ async def save_draft(
             ),
         ),
     ] = None,
+    from_address: FromAddressInput = None,
 ) -> str:
     inline = _require_inline_attachments(attachments_inline, path_count=len(attachments or []))
     try:
         outcome = await get_application_runtime().mutations.save_draft.execute(
             SaveDraftCommand(
                 account_name=account_name,
+                from_address=from_address,
                 recipients=tuple(recipients or ()),
                 subject=subject,
                 body=body,
@@ -1126,6 +1184,8 @@ async def save_draft(
                 inline_attachments=inline,
             )
         )
+    except SenderPolicyDeniedError as exc:
+        raise ValueError(str(exc)) from exc
     except RecipientPolicyDeniedError as exc:
         raise ValueError(
             "Recipient(s) not in allowlist; configure allowed recipients through the user-operated CLI/UI "
@@ -1200,6 +1260,7 @@ async def reply_email(
             ),
         ),
     ] = None,
+    from_address: FromAddressInput = None,
 ) -> str:
     original = await get_email_content_query(
         GetEmailContentQuery(account_name=account_name, email_ids=(email_id,), mailbox=mailbox)
@@ -1246,6 +1307,7 @@ async def reply_email(
         references=references,
         reply_to=None,
         attachments_inline=attachments_inline,
+        from_address=from_address,
     )
 
 
@@ -1700,6 +1762,10 @@ async def get_attachment_content(
             description="The mailbox containing the email.",
         ),
     ] = "INBOX",
+    attachment_id: Annotated[
+        AttachmentID | None,
+        Field(description="Exact selector from this email's attachment_details. Must match the supplied filename."),
+    ] = None,
 ) -> CallToolResult:
     payload = await get_attachment_content_command(
         DownloadAttachmentCommand(
@@ -1707,8 +1773,15 @@ async def get_attachment_content(
             email_id=email_id,
             attachment_name=attachment_name,
             mailbox=mailbox,
+            attachment_id=attachment_id,
         )
     )
+    base64_length = 4 * ((len(payload.content) + 2) // 3)
+    try:
+        validate_serialized_result_length(base64_length)
+    except ValueError:
+        raise ValueError("serialized attachment content exceeds the global result limit") from None
+
     uri = f"email-attachment://content/{secrets.token_urlsafe(18)}"
     resource = BlobResourceContents.model_validate({
         "uri": uri,
@@ -1846,6 +1919,10 @@ async def download_attachment(
             description="The mailbox to search in (default: INBOX).",
         ),
     ] = "INBOX",
+    attachment_id: Annotated[
+        AttachmentID | None,
+        Field(description="Exact selector from this email's attachment_details. Must match the supplied filename."),
+    ] = None,
 ) -> AttachmentDownloadResponse:
     return await download_attachment_command(
         DownloadAttachmentCommand(
@@ -1854,6 +1931,7 @@ async def download_attachment(
             attachment_name=attachment_name,
             save_path=save_path,
             mailbox=mailbox,
+            attachment_id=attachment_id,
         )
     )
 

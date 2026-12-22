@@ -74,6 +74,7 @@ describe('bootstrap and API security behavior', () => {
       revision: 8,
       enable_attachment_download: false,
       enable_attachment_content: true,
+      enable_pgp_decryption: true,
       allowed_recipients: [],
       allowed_senders: [],
       report_blocked_mutations: false,
@@ -87,6 +88,7 @@ describe('bootstrap and API security behavior', () => {
       expected_revision: 8,
       enable_attachment_download: false,
       enable_attachment_content: true,
+      enable_pgp_decryption: true,
       allowed_recipients: [],
       allowed_senders: [],
       report_blocked_mutations: false,
@@ -118,6 +120,7 @@ describe('bootstrap and API security behavior', () => {
         use_ssl: true, start_ssl: false, verify_ssl: true,
       },
       outgoing: null,
+      allowed_from_addresses: [{ address: "support@example.test", full_name: "Support" }],
       tags: [{ name: 'todo', keyword: '$label4', description: 'Needs action', writable: true }],
     }
     const target = { expected_bootstrap_revision: 4, expected_catalog: '/private/catalog.sqlite3' }
@@ -133,6 +136,7 @@ describe('bootstrap and API security behavior', () => {
     expect(JSON.parse(createBody)).toEqual(expect.objectContaining({
       allowed_mutations: null,
       drafts_mailbox: 'Drafts/Assistant',
+      allowed_from_addresses: input.allowed_from_addresses,
       tags: input.tags,
       credentials: { incoming: 'secret', outgoing: null },
       expected_catalog_revision: 6,
@@ -141,6 +145,7 @@ describe('bootstrap and API security behavior', () => {
     expect(JSON.parse(updateBody)).toEqual(expect.objectContaining({
       allowed_mutations: [],
       drafts_mailbox: 'Drafts/Assistant',
+      allowed_from_addresses: input.allowed_from_addresses,
       tags: input.tags,
       expected_revision: 7,
       ...target,

@@ -21,7 +21,7 @@ class LocalAccountResolution:
     authority_revision: tuple[str, int, int] | None = None
 
 
-class _UnresolvedLegacySettings(Settings):
+class UnresolvedLegacySettings(Settings):
     """Fresh legacy policy/endpoint view without opening unrelated keyring entries."""
 
     def _resolve_keyring_sentinels(
@@ -63,6 +63,7 @@ def resolve_local_account(  # noqa: C901 - managed/legacy selected-role resoluti
             db_location=catalog.path.as_posix(),
             enable_attachment_download=policy.enable_attachment_download,
             enable_attachment_content=policy.enable_attachment_content,
+            enable_pgp_decryption=policy.enable_pgp_decryption,
             allowed_recipients=list(policy.allowed_recipients),
             allowed_senders=list(policy.allowed_senders),
             allowed_mutations=list(policy.allowed_mutations),
@@ -76,7 +77,7 @@ def resolve_local_account(  # noqa: C901 - managed/legacy selected-role resoluti
             authority_revision=resolution.authority_revision,
         )
 
-    settings = _UnresolvedLegacySettings() if fresh_legacy else get_settings()
+    settings = UnresolvedLegacySettings() if fresh_legacy else get_settings()
     account = settings.get_account(account_name)
     if isinstance(account, ProviderSettings):
         raise NotImplementedError

@@ -206,8 +206,24 @@ def test_container_build_context_and_runtime_copy_are_restricted() -> None:
     assert "COPY --from=builder /app/.venv /app/.venv" in dockerfile
     assert "COPY --from=builder /app /app" not in dockerfile
     assert "apt-get upgrade -y --no-install-recommends" in dockerfile
-    assert "python -m pip uninstall -y --disable-pip-version-check pip setuptools wheel" in dockerfile
+    assert "python -m pip uninstall -y --disable-pip-version-check pip setuptools wheel" not in dockerfile
+    assert "/usr/local/lib/python*/site-packages/wheel*" in dockerfile
     assert 'org.opencontainers.image.licenses="BSD-3-Clause"' in dockerfile
+
+
+def test_container_runtime_upgrades_debian_and_removes_python_installers() -> None:
+    dockerfile = (REPOSITORY / "Dockerfile").read_text(encoding="utf-8")
+    _, runtime = dockerfile.split("FROM python:${PYTHON_VERSION}-slim AS runtime\n", maxsplit=1)
+    commands = " ".join(runtime.replace("\\\n", "").split())
+    assert (
+        "RUN apt-get update && apt-get upgrade -y --no-install-recommends"
+        " && apt-get install -y --no-install-recommends tini" in commands
+    )
+    assert (
+        "&& rm -rf /var/lib/apt/lists/* /usr/local/bin/pip*"
+        " /usr/local/lib/python*/ensurepip /usr/local/lib/python*/site-packages/pip*"
+        " /usr/local/lib/python*/site-packages/setuptools*" in commands
+    )
 
 
 def test_distribution_is_node_free_and_embeds_reproducible_ui(tmp_path: Path) -> None:
@@ -234,6 +250,10 @@ def test_distribution_is_node_free_and_embeds_reproducible_ui(tmp_path: Path) ->
         }
         entry_points_name = next(name for name in wheel_names if name.endswith(".dist-info/entry_points.txt"))
         entry_points = archive.read(entry_points_name).decode("utf-8")
+        metadata_name = next(name for name in wheel_names if name.endswith(".dist-info/METADATA"))
+        metadata = archive.read(metadata_name).decode("utf-8")
+    manifest = json.loads((REPOSITORY / "server.json").read_text(encoding="utf-8"))
+    assert f"<!-- mcp-name: {manifest['name']} -->" in metadata
     assert "mcp-email-server = mcp_email_server.cli:app" in entry_points
     assert "mcp-email-server-plugin = mcp_email_server.cli:plugin_stdio" in entry_points
     expected_runtime = {
@@ -291,6 +311,12 @@ def test_distribution_is_node_free_and_embeds_reproducible_ui(tmp_path: Path) ->
         "deploy/synology/config.example.toml",
         "deploy/synology/README.md",
         "scripts/smoke.sh",
+        "glama.json",
+        "README.zh-CN.md",
+        "mkdocs.zh.yml",
+        "docs_overrides/main.html",
+        "docs_zh/index.md",
+        "server.json",
         "plugins/mcp-email-server/.codex-plugin/plugin.json",
         "plugins/mcp-email-server/.claude-plugin/plugin.json",
         "plugins/mcp-email-server/.mcp.json",
@@ -312,6 +338,9 @@ def test_distribution_is_node_free_and_embeds_reproducible_ui(tmp_path: Path) ->
     assert not (source / "frontend/dist").exists()
     assert not (source / "frontend/test-results").exists()
     assert not (source / "frontend/playwright-report").exists()
+    assert not (source / ".github/assets").exists()
+    screenshot_names = {"ui-accounts.png", "ui-add-account.png", "ui-settings.png"}
+    assert not any(Path(name).name in screenshot_names for name in wheel_names)
     assert not list(source.rglob("__pycache__"))
     assert not list(source.rglob("*.pyc"))
 
@@ -503,7 +532,15 @@ def test_ci_and_release_use_the_same_exact_artifact_verification_path() -> None:
     assert _workflow_job_runs(main, "artifacts") == ["make build", "make verify-dist"]
     assert _workflow_job_runs(main, "container") == ["make container-check CONTAINER_IMAGE=mcp-email-server:ci"]
 
-    supported = ["3.11", "3.12", "3.13", "3.14"]
+    supported = ["3.11", "3.12", "3.13", "3.14", "3.15"]
+    classifiers = tomllib.loads((REPOSITORY / "pyproject.toml").read_text(encoding="utf-8"))["project"]["classifiers"]
+    assert {
+        item.rsplit(" :: ", 1)[-1]
+        for item in classifiers
+        if re.fullmatch(r"Programming Language :: Python :: 3\.\d+", item)
+    } == set(supported)
+    windows_matrix = _workflow_job(main, "windows-native")
+    assert windows_matrix["strategy"]["matrix"]["python-version"] == ["3.13", "3.15"]  # type: ignore[index]
     main_matrix = _workflow_job(main, "tests-and-type-check")
     release_matrix = _workflow_job(release, "release-python-matrix")
     assert main_matrix["strategy"]["matrix"]["python-version"] == supported  # type: ignore[index]
@@ -522,10 +559,12 @@ def test_ci_and_release_use_the_same_exact_artifact_verification_path() -> None:
     release_jobs = yaml.safe_load(release.read_text(encoding="utf-8"))["jobs"]
     assert "publish" not in release_jobs
     assert "publish-container" not in release_jobs
+    assert "publish-mcp-registry" not in release_jobs
     release_text = release.read_text(encoding="utf-8")
     assert "uv publish" not in release_text
     assert "PYPI_TOKEN" not in release_text
     assert "ghcr.io/wh1isper" not in release_text
+    assert "mcp-publisher" not in release_text
 
     image_workflow = REPOSITORY / ".github/workflows/publish-image.yml"
     image_steps = _workflow_steps(image_workflow, "build-and-push")

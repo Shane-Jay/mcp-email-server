@@ -78,6 +78,8 @@ handle-bound DACL, owner, reparse-point, identity, and locking checks in spec 08
 
 ## Managed Account Lifecycle
 
+Each account owns an ordered `allowed_from_addresses` list of bounded, case-insensitively unique address patterns and optional display names. Empty lists authorize only the primary address. Legacy TOML accepts strings and pairs; the environment account accepts comma-separated patterns inheriting its name. Import previews and applies this authority with account revision checks.
+
 Managed account operations are available through the shared application service:
 
 - list/show bounded non-secret summaries;
@@ -196,6 +198,14 @@ least:
 - provider TLS requirements;
 - relevant request/result limits where configurable;
 - sent-copy behavior and safe fallback choices.
+
+The global `enable_pgp_decryption` boolean MUST default to `false`. Managed
+mode owns it in the catalog; the revision-checked CLI and loopback policy API/UI
+edit it. Legacy mode composes the stored TOML value with the optional
+`MCP_EMAIL_SERVER_ENABLE_PGP_DECRYPTION` environment override. Explicit reviewed
+legacy import includes the effective value in its planned policy. Managed
+runtime ignores legacy overrides. Spec 06 owns the read behavior and spec 08
+owns the catalog migration.
 
 ### Mutation grants and draft destination
 

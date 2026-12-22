@@ -1,13 +1,28 @@
-# Security
+---
+title: "Email MCP Security: Local UI, Credential Storage, and Allowlists"
+description: "Learn how macOS Keychain, Linux 0600 SQLite, and Windows NTFS DACLs protect credentials, and how loopback UI controls and mail allowlists work."
+---
 
-> **Version scope:** The managed catalog and React UI security model on this
-> page is Local Email App V2 behavior. See
-> [Version availability](getting-started.md#version-availability) before using
-> this guidance with a PyPI installation.
+# Security
 
 An email MCP server can read private messages, modify mailboxes, send messages,
 and access local files. Review the controls on this page before exposing it to
 an MCP client or network.
+
+The [V2 engineering article](blog/local-email-mcp-architecture-and-imap-quirks.md)
+explains why account management is separate from MCP stdio and how that boundary
+shapes sending, drafting, and mailbox mutations.
+
+## Security controls at a glance
+
+| Control                         | Default or enforcement                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Credential storage              | [Managed mode](#managed-credential-storage) uses the macOS system Keychain via `keyring`, owner-checked `0600` SQLite on Linux, and [local fixed NTFS with handle-bound checks and protected DACLs](#windows-filesystem-boundary) on Windows. Managed mode has no TOML plaintext fallback. [Legacy mode](#credential-storage) can use TOML, the OS keyring, or [environment-provided credentials](#environment-provided-secrets); legacy `auto` falls back to TOML if no usable keyring is available.             |
+| No MCP credential management    | The [MCP tool catalog](tools.md#list_available_accounts) exposes neither credentials nor account-management tools in either mode. Enter managed credentials only in the authenticated local UI or through user-controlled terminal stdin.                                                                                                                                                                                                                                                                         |
+| Mail permissions and allowlists | [Account grants](#mutation-grants-and-read-only-accounts) govern `draft`, `append`, `organize`, `delete`, and `send`; set an explicit empty list for read-only. The [incoming sender allowlist](#sender-allowlist) filters visible mail, the [recipient allowlist](#recipient-allowlist) must match every To/CC/BCC address, and [outbound sender policy](#outbound-sender-authority) governs aliases. An empty recipient list blocks sending and still allows recipientless `save_draft` with the `draft` grant. |
+| Loopback management UI          | The [UI](#local-management-ui-security) binds to `127.0.0.1`. A short-lived, single-use bootstrap exchanges for a session. Mutations require the exact Host and Origin, a session cookie, and a separate CSRF header.                                                                                                                                                                                                                                                                                             |
+| Scoped deletion                 | Focused delete requires `UIDPLUS` and `UID EXPUNGE`; moves use native `MOVE` or the scoped `UIDPLUS` fallback. Neither uses mailbox-wide `EXPUNGE`. [Raw protocol access](#advanced-protocol-command-authority) is a separate opt-in.                                                                                                                                                                                                                                                                             |
+| Attachment filesystem access    | [Downloads](#attachment-access) are off by default. Destination checks reject unsafe links and targets before provider access; writes use private temporary files and verified replacement, with POSIX no-follow traversal or Windows handle-based NTFS checks. [MCP attachment transfer](#semantic-tags-and-embedded-attachments) is a separate opt-in.                                                                                                                                                          |
 
 ## Advanced protocol command authority
 
@@ -47,6 +62,10 @@ the catalog during that freeze, so an unavailable selected catalog can still be
 recovered by selecting legacy; status continues comparing against the frozen
 startup authority and requires a restart after the change.
 
+Provider presets and icons are bundled locally. Setup links open fixed public
+HTTPS documentation anchors only when clicked and send no account values or
+referrer from the local tab.
+
 At startup, a high-entropy bootstrap value is placed only in a URL fragment.
 The default command hands that URL directly to the browser. With `--no-open`, or
 when browser launch reports failure, it prints the URL only to an attached
@@ -71,7 +90,7 @@ authentication and a status read may the frontend call default initialization,
 and only a backend-proven empty installation triggers that call automatically.
 The backend chooses the `managed.sqlite3` sibling path, rechecks the effective
 legacy source, and atomically compares the initial zero revision plus the absent
-bootstrap-file proof against concurrent legacy settings writes. Detected legacy content requires an explicit **Import existing settings**
+bootstrap-file proof against concurrent legacy settings writes. Detected legacy content requires an explicit **Import legacy settings**
 preparation click and preview review. Fresh initialization selects managed mode
 without importing or contacting providers. Legacy preparation keeps the prior
 runtime selected; only a fully successful reviewed import with no unsupported
@@ -89,6 +108,10 @@ Password fields live only in the active account editor or that account's
 an optional SMTP section is disabled, when the selected account or credential
 role changes, and when the component unmounts. Secrets
 never enter URLs, browser storage, responses, logs, or conflict summaries.
+The UI's only `localStorage` entry is an explicit language code (`en` or
+`zh-Hans`), scoped to the browser origin including its port. Auto removes it.
+Account configuration, credentials, and bootstrap, session, and CSRF values
+are never written to `localStorage` or `sessionStorage`.
 
 Web/application errors expose only bounded categories and fixed safe messages,
 never exception text. Management access logs contain only a fixed operation id,
@@ -161,18 +184,19 @@ backups include plaintext `managed_secret.secret_value` values. Keep every copy
 under protection equivalent to the private original; do not upload, share, or
 treat it as a non-secret account database.
 
-The declared v3/v4/v5/v6-to-v7 catalog migration runs only after the existing catalog
+The declared v3/v4/v5/v6/v7/v8-to-v9 catalog migration runs only after the existing catalog
 and sidecars pass the same private-file checks as a normal managed open. One
 bounded SQLite write transaction validates the exact source schema and adds
+a primary-only sender policy. Sources before v8 also receive default-disabled local PGP/MIME decryption. Sources before v7 also receive
 a nullable To-only projection field. Sources before v6 receive default-disabled
 protocol access. Sources before v5 also receive fixed-five global
 grants, inheriting account overrides, and an unset draft mailbox; v3 additionally
 receives default-disabled attachment content and empty tag mappings. It validates
-the resulting v7 schema and invariants and records version 7 last. It neither
+the resulting v9 schema and invariants and records version 9 last. It neither
 resolves nor copies secret values; failure rolls back without changing the
-advertised source version. Older runtimes reject v7. Stop all catalog users and
+advertised source version. Older runtimes reject v9. Stop all catalog users and
 retain a private, consistent backup before the first new-version open; see
-[managed catalog upgrades](configuration.md#upgrading-a-managed-catalog-to-v7).
+[managed catalog upgrades](configuration.md#upgrading-a-managed-catalog-to-v9).
 
 A create or rotation stores a new immutable value and commits it as active only
 if the reviewed account revision still matches. On Linux and Windows, inserting
@@ -248,11 +272,11 @@ Windows cross-process locks use the maintained `filelock` `NtCreateFile` and
 reparse points, deny delete sharing, use a fixed byte range, time out in a bounded
 period, and are released by process termination. SQLite DB/WAL/SHM/lock objects
 are validated before open and again after WAL setup. On Windows, sidecar
-validation runs under the setup lock because SQLite creates an inherited-DACL
-sidecar before the adapter can harden it; concurrent local opens wait rather than
-rejecting that bounded intermediate state. Every current SQLite sidecar is
-rehardened and revalidated because another connection's final close
-may delete and recreate WAL/SHM under a new identity. Post-commit reconciliation
+validation runs under the setup lock even for schema preflight. SQLite can
+create WAL/SHM with inherited ACLs during a transaction, and may delete or
+recreate them at close. The adapter verifies private access before protecting
+the DACL and revalidates the same handle. It rejects unsafe sidecars without
+repairing their permissions. Post-commit reconciliation
 contention is logged and deferred rather than misreporting a committed mutation
 as failed; the next open still performs strict prevalidation before SQLite.
 These NTFS identity and DACL controls protect both catalog state and the
@@ -341,6 +365,36 @@ or cleanup attention leaves legacy runtime selected. Import never deletes,
 rewrites, or reformats TOML, environment, or legacy keyring state. Provider-style
 legacy accounts are reported unsupported and prevent automatic cutover rather
 than being silently lost.
+
+## Observed authentication headers
+
+`get_emails_content` exposes the stored `Authentication-Results`, `Received`, and
+`Reply-To` headers by default. Routing headers can contain details such as internal
+hostnames or IP addresses; pass `include_headers=[]` to omit them. The server
+returns observations only. In a workflow that uses them for sender screening,
+accept authentication results only from a receiving gateway you trust to remove
+forged results claiming its identity. A passing domain check does not verify a
+person, invoice, or payment instruction. Compare `Reply-To` with the displayed
+sender before replying; a difference can be legitimate and is a signal to review,
+not a verdict. Missing or untrusted evidence should
+not automatically pass a business rule that requires authentication.
+
+## Original HTML in content reads
+
+`get_emails_content(include_html=true)` returns decoded HTML as untrusted
+markup. The server does not sanitize or render it or fetch resources it
+references. Clients should treat the markup as data and apply their own safety
+policy before rendering it or quoting it in a reply.
+
+## Calendar event observations
+
+`get_emails_content` treats calendar fields, people, and links as untrusted email
+content. They do not verify the organizer, establish an invitation's validity,
+or trigger an RSVP, import, or meeting join. The server neither fetches nor
+validates meeting URLs as destinations. It extracts events from direct MIME
+parts only; attached messages and nested multipart attachments are not sources.
+Forwarding does not extract calendar events and still uses the caller's
+attachment setting.
 
 ## Temporary oversized results
 
@@ -715,6 +769,26 @@ Metadata projection invalidation is rebuildable: if
 it fails after a provider effect, the result keeps the provider evidence and
 adds a reconciliation warning instead of claiming rollback.
 
+## Decrypted mail and client trust
+
+PGP/MIME decryption is off by default. Enable it only for a trusted local stdio
+MCP host: decrypted mail and attachment bytes become visible to that host, which
+may send the data to a model service. The setting uses your existing GnuPG keys
+and agent without requesting passphrases or starting pinentry. The server checks
+the integrity of the decrypted data; it does not authenticate the sender or
+verify a detached signature. Allowlist and reply-thread evidence still comes
+from the original outer message.
+
+Recognized OpenPGP/MIME messages never include `html_body`, even when requested.
+Decrypted calendar fields are visible to the local MCP host as text. Their
+`meeting_urls` arrays are empty, but the description and other text fields can
+still contain URLs. The server does not index, log, or automatically spill
+decrypted content. An
+explicit attachment download can write a plaintext file under the existing
+attachment and destination policies. Metadata queries, HTTP reads, and forwarding
+never use decrypted content. Do not quote decrypted material in an unencrypted
+reply unless you intend to disclose it.
+
 ## Attachment access
 
 Attachment downloads are disabled by default because the tool writes data from
@@ -811,7 +885,7 @@ verify_ssl = false
 ```
 
 Limit this exception to the specific local connection. See
-[ProtonMail Bridge and self-signed TLS](guides.md#protonmail-bridge-and-self-signed-tls).
+[Proton Mail Bridge](providers.md#proton-mail-bridge).
 
 ## HTTP transport security
 
@@ -822,3 +896,12 @@ server.
 
 See [Transports](transports.md#dns-rebinding-protection) for allowed host and
 origin settings.
+
+## Outbound sender authority
+
+Managed CLI/UI and legacy account configuration own `allowed_from_addresses`. Compose tools cannot
+add aliases. Narrow patterns to the identities you control: `*@example.com` authorizes every
+mailbox at that domain. The server rechecks the resolved address and display name before SMTP
+DATA and IMAP APPEND, including the independent Sent copy. Revoking an identity after SMTP
+acceptance can prevent that copy; it cannot recall the delivery. Raw protocol access is a
+separate, broader opt-in permission.

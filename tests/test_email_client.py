@@ -4,6 +4,7 @@ import ssl
 from datetime import UTC, datetime
 from email import policy
 from email.message import EmailMessage
+from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.parser import Parser
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
@@ -11,14 +12,286 @@ from unittest.mock import ANY, AsyncMock, MagicMock, patch
 import pytest
 from aiosmtplib.email import flatten_message
 
+from mcp_email_server.application.limits import APPLICATION_LIMITS
+from mcp_email_server.application.metadata import MetadataProviderObservationError
 from mcp_email_server.config import EmailServer
 from mcp_email_server.emails.classic import (
     EmailClient,
     ImapAuthenticationError,
     _create_smtp_ssl_context,
+    _html_links,
     _html_to_text,
     _imap_login,
 )
+
+
+@pytest.mark.parametrize("root_position", [0, 1])
+@pytest.mark.parametrize("plain_alternative", [False, True])
+def test_body_links_only_use_related_root(email_client, root_position, plain_alternative):
+    related = MIMEMultipart("related", **({"start": "<root@example.test>"} if root_position else {}))
+    root = MIMEText('<a href="./report">Report</a>', "html")
+    root["Content-ID"] = "(Body) <root@example.test> (HTML (root))"
+    auxiliary = MIMEText('<a href="https://example.test/help">Help</a>', "html")
+    auxiliary["Content-ID"] = "<aux@example.test>"
+    for part in [auxiliary, root] if root_position else [root, auxiliary]:
+        related.attach(part)
+    message = related
+    if plain_alternative:
+        message = MIMEMultipart("alternative")
+        message.attach(MIMEText("Plain body", "plain"))
+        message.attach(related)
+
+    result = email_client._parse_email_data(message.as_bytes())
+    window = email_client._parse_email_data(message.as_bytes(), max_body_length=1, include_html=True)
+
+    assert "html_body" not in result
+    assert window["html_body"] == '<a href="./report">Report</a>'
+    assert result["links"] == window["links"] == [{"text": "Report", "url": "./report"}]
+    if plain_alternative:
+        assert result["body"] == "Plain body"
+    else:
+        # Link selection must not change the historical HTML-to-text fallback.
+        assert "Help (https://example.test/help)" in result["body"]
+        assert "Report (./report)" in result["body"]
+
+
+@pytest.mark.parametrize("plain_alternative", [False, True])
+def test_html_body_preserves_decoded_markup_independently_of_plain_text_window(email_client, plain_alternative):
+    html = "  <style>p {color: red}</style><p>café &amp; tea</p>  "
+    html_part = MIMEText(html, "html", "iso-8859-1")
+    message = html_part
+    if plain_alternative:
+        message = EmailMessage()
+        message.set_content("Plain alternative")
+        message.make_alternative()
+        message.attach(html_part)
+    message["Date"] = "Thu, 01 Jan 2026 00:00:00 +0000"
+    raw = message.as_bytes()
+    baseline = email_client._parse_email_data(raw, body_offset=2, max_body_length=3)
+    assert baseline["body"] == ("ain" if plain_alternative else "fé ") + "...[TRUNCATED]"
+    assert email_client._parse_email_data(raw, body_offset=2, max_body_length=3, include_html=True) == {
+        **baseline,
+        "html_body": html,
+    }
+
+
+@pytest.mark.parametrize("part", [MIMEText("Plain", "plain"), MIMEText("", "html"), MIMEText("  \t", "html")])
+def test_html_body_omitted_without_nonblank_html(email_client, part):
+    assert "html_body" not in email_client._parse_email_data(part.as_bytes(), include_html=True)
+
+
+def test_html_body_does_not_fall_back_to_auxiliary_related_parts(email_client):
+    related = EmailMessage()
+    related.make_related()
+    related.set_param("start", "<missing@example.test>")
+    html_part = MIMEText("<p>Not the root</p>", "html")
+    html_part["Content-ID"] = "<aux@example.test>"
+    related.attach(html_part)
+
+    result = email_client._parse_email_data(related.as_bytes(), include_html=True)
+    assert "html_body" not in result
+    assert result["body"] == "Not the root"
+
+
+def test_html_body_joins_nonblank_unattached_leaves_and_prunes_encapsulated_messages(email_client):
+    raw = (
+        b"Date: Thu, 01 Jan 2026 00:00:00 +0000\r\n"
+        b'Content-Type: multipart/mixed; boundary="mixed"\r\n\r\n'
+        b'--mixed\r\nContent-Type: text/html; name="note.html"\r\n\r\n<p>Attached</p>\r\n'
+        b'--mixed\r\nContent-Type: multipart/mixed; boundary="attached"\r\nContent-Disposition: attachment\r\n\r\n'
+        b"--attached\r\nContent-Type: text/html\r\n\r\n<p>Attached subtree</p>\r\n--attached--\r\n"
+        b"--mixed\r\nContent-Type: message/rfc822\r\n\r\nContent-Type: text/html\r\n\r\n<p>Forwarded</p>\r\n"
+        b"--mixed\r\nContent-Type: message/global\r\n\r\nContent-Type: text/html\r\n\r\n<p>Encapsulated</p>\r\n"
+        b"--mixed\r\nContent-Type: text/html\r\n\r\n  \t\r\n"
+        b"--mixed\r\nContent-Type: text/html\r\n\r\n<p>First</p>\r\n"
+        b"--mixed\r\nContent-Type: text/html\r\n\r\n<p>Second</p>\r\n--mixed--\r\n"
+    )
+    baseline = email_client._parse_email_data(raw)
+    assert email_client._parse_email_data(raw, include_html=True) == {
+        **baseline,
+        "html_body": "<p>First</p><p>Second</p>",
+    }
+
+
+@pytest.mark.parametrize("first_html", ["<div><style>b {color: red}</style><br></div>", "  <p>First body</p>  "])
+def test_html_body_joins_apple_mail_parts_across_inline_attachment(email_client, first_html):
+    last_html = '<b>Body</b><a href="./report">Report</a><img src="cid:document@example.test">  '
+    mixed = EmailMessage()
+    mixed.make_mixed()
+    mixed.attach(MIMEText(first_html, "html"))
+    mixed.add_attachment(b"%PDF-1.4\nTEST\n%%EOF", "application", "pdf", disposition="inline", filename="inline.pdf")
+    mixed.attach(MIMEText(last_html, "html"))
+    message = MIMEMultipart("alternative", _subparts=[MIMEText("Plain body"), mixed])
+
+    result = email_client._parse_email_data(message.as_bytes(), include_html=True)
+
+    assert result["html_body"] == first_html + last_html
+    assert result["body"] == "Plain body"
+    assert result["links"] == [{"text": "Report", "url": "./report"}]
+    assert result["attachments"] == ["inline.pdf"]
+
+
+def test_html_body_joins_trailing_footer_in_mixed(email_client):
+    body, footer = "<!doctype html><html><p>Body</p></html>", "<footer>Footer</footer>"
+    message = MIMEMultipart("mixed", _subparts=[MIMEText(body, "html"), MIMEText(footer, "html")])
+    message["Date"] = "Thu, 01 Jan 2026 00:00:00 +0000"
+    raw = message.as_bytes()
+    baseline = email_client._parse_email_data(raw)
+
+    assert email_client._parse_email_data(raw, include_html=True) == {**baseline, "html_body": body + footer}
+
+
+def test_html_body_selects_last_eligible_alternative(email_client):
+    message = MIMEMultipart(
+        "alternative",
+        _subparts=[
+            MIMEText('<a href="./earlier">Earlier</a>', "html"),
+            MIMEText("<p>Last eligible</p>", "html"),
+            MIMEText("  \t", "html"),
+        ],
+    )
+    message["Date"] = "Thu, 01 Jan 2026 00:00:00 +0000"
+    raw = message.as_bytes()
+    baseline = email_client._parse_email_data(raw)
+
+    # Non-selected HTML may still supply links through the separate link traversal.
+    assert baseline["links"] == [{"text": "Earlier", "url": "./earlier"}]
+    assert email_client._parse_email_data(raw, include_html=True) == {**baseline, "html_body": "<p>Last eligible</p>"}
+
+
+def test_html_body_falls_back_past_related_with_unmatched_start(email_client):
+    broken = MIMEMultipart("related", _subparts=[MIMEText("<p>Auxiliary</p>", "html")], start="<missing@example.test>")
+    message = MIMEMultipart("alternative", _subparts=[MIMEText("<p>Earlier</p>", "html"), broken])
+
+    assert email_client._parse_email_data(message.as_bytes(), include_html=True)["html_body"] == "<p>Earlier</p>"
+
+
+@pytest.mark.parametrize(
+    ("start", "expected_root"),
+    [("<second@example.test>", "<p>Second root</p>"), (None, "<p>First root</p>"), ("<missing@example.test>", "")],
+)
+def test_html_body_visits_only_related_root_in_mixed(email_client, start, expected_root):
+    first = MIMEText("<p>First root</p>", "html")
+    second = MIMEText("<p>Second root</p>", "html")
+    second["Content-ID"] = "<second@example.test>"
+    related = MIMEMultipart("related", _subparts=[first, second])
+    if start is not None:
+        related.set_param("start", start)
+    message = MIMEMultipart(
+        "mixed", _subparts=[MIMEText("<p>Before</p>", "html"), related, MIMEText("<p>After</p>", "html")]
+    )
+
+    assert email_client._parse_email_data(message.as_bytes(), include_html=True)["html_body"] == (
+        "<p>Before</p>" + expected_root + "<p>After</p>"
+    )
+
+
+def test_html_body_prunes_signed_signature_slot_and_encrypted_subtree(email_client):
+    signed = MIMEMultipart(
+        "signed", _subparts=[MIMEText("<p>Signed content</p>", "html"), MIMEText("<p>Signature slot</p>", "html")]
+    )
+    encrypted = MIMEMultipart("encrypted", _subparts=[MIMEText("<p>Encrypted subtree</p>", "html")])
+    message = MIMEMultipart("mixed", _subparts=[signed, encrypted, MIMEText("<p>Footer</p>", "html")])
+
+    assert email_client._parse_email_data(message.as_bytes(), include_html=True)["html_body"] == (
+        "<p>Signed content</p><p>Footer</p>"
+    )
+
+
+def test_html_body_prunes_implicit_encapsulated_messages_in_digest(email_client):
+    raw = (
+        b'Content-Type: multipart/digest; boundary="digest"\r\n\r\n'
+        b"--digest\r\n\r\nContent-Type: text/html\r\n\r\n<p>Digest entry</p>\r\n--digest--\r\n"
+    )
+    parsed = email.message_from_bytes(raw, policy=policy.default)
+    assert [part.get_content_type() for part in parsed.walk()] == ["multipart/digest", "message/rfc822", "text/html"]
+    assert "html_body" not in email_client._parse_email_data(raw, parsed=parsed, include_html=True)
+
+
+def test_html_body_omitted_for_empty_or_malformed_multipart(email_client):
+    malformed = b"Content-Type: multipart/mixed\r\n\r\n<p>No MIME boundary</p>"
+    assert "html_body" not in email_client._parse_email_data(malformed, include_html=True)
+    assert "html_body" not in email_client._parse_email_data(b"", parsed=MIMEMultipart("mixed"), include_html=True)
+
+
+@pytest.mark.parametrize("excess", ["", "x"])
+def test_html_body_uses_combined_utf8_byte_ceiling(email_client, excess):
+    html = "é" * (APPLICATION_LIMITS.body_bytes // 2 - 1)
+    last_html = "é" + excess
+    message = MIMEMultipart(
+        "mixed",
+        _subparts=[MIMEText("Plain body"), MIMEText(html, "html", "iso-8859-1"), MIMEText(last_html, "html", "utf-8")],
+    )
+    result = email_client._parse_email_data(message.as_bytes(), include_html=True)
+
+    assert result["body"] == "Plain body"
+    if excess:
+        assert "html_body" not in result
+    else:
+        assert result["html_body"] == html + last_html
+
+
+def _invalid_unicode_html() -> MIMEText:
+    part = MIMEText(r"<p>\ud800</p>", "html")
+    part.set_param("charset", "unicode_escape")
+    return part
+
+
+@pytest.mark.parametrize("failure", ["oversize", "encoding"])
+def test_html_body_omits_failed_alternative_without_falling_back(email_client, failure):
+    failing_part = (
+        MIMEText("x" * (APPLICATION_LIMITS.body_bytes + 1), "html")
+        if failure == "oversize"
+        else _invalid_unicode_html()
+    )
+    message = MIMEMultipart(
+        "alternative", _subparts=[MIMEText("Plain body"), MIMEText("<p>Earlier HTML</p>", "html"), failing_part]
+    )
+    result = email_client._parse_email_data(message.as_bytes(), include_html=True)
+
+    assert result["body"] == "Plain body"
+    assert "html_body" not in result
+
+
+def test_html_body_with_invalid_unicode_in_selected_subtree_does_not_hide_plain_text(email_client):
+    mixed = MIMEMultipart("mixed", _subparts=[MIMEText("<p>Selected HTML</p>", "html"), _invalid_unicode_html()])
+    message = MIMEMultipart(
+        "alternative", _subparts=[MIMEText("Plain body"), MIMEText("<p>Earlier HTML</p>", "html"), mixed]
+    )
+    message["Date"] = "Thu, 01 Jan 2026 00:00:00 +0000"
+    raw = message.as_bytes()
+    baseline = email_client._parse_email_data(raw)
+
+    assert baseline["body"] == "Plain body"
+    assert email_client._parse_email_data(raw, include_html=True) == baseline
+
+
+def test_html_selector_stops_decoding_on_budget_failure(email_client, monkeypatch):
+    earlier = MIMEText("Earlier alternative", "html")
+    oversize = MIMEText("Oversize HTML", "html")
+    trailing = MIMEText("Selected but past budget", "html")
+    mixed = MIMEMultipart("mixed", _subparts=[oversize, trailing])
+    message = MIMEMultipart("alternative", _subparts=[earlier, mixed])
+    decode = MagicMock(return_value="x" * (APPLICATION_LIMITS.body_bytes + 1))
+    monkeypatch.setattr(email_client, "_decode_text_part", decode)
+
+    # The legacy body and link traversals are independent of the HTML selector.
+    assert email_client._extract_html_body(message) is None
+    decode.assert_called_once_with(oversize)
+
+
+@pytest.mark.asyncio
+async def test_forward_source_still_uses_plain_text_fallback(email_client, mock_imap, monkeypatch):
+    raw = MIMEText('<p>Read <a href="https://example.test/report">the report</a></p>', "html").as_bytes()
+    fetch = AsyncMock(return_value=[f"1 FETCH (BODY[] {{{len(raw)}}}".encode(), raw, b")"])
+    monkeypatch.setattr(email_client, "_connect_imap", AsyncMock(return_value=mock_imap))
+    monkeypatch.setattr(email_client, "_fetch_email_with_formats", fetch)
+
+    source = await email_client.fetch_forward_source("1")
+
+    assert source["body"].endswith("Read the report (https://example.test/report)")
+    assert "html_body" not in source
+    assert source["parts"] == []
 
 
 @pytest.fixture
@@ -471,6 +744,60 @@ class TestEmailClient:
         assert "First" in result["body"]
         assert "Second & third" in result["body"]
 
+    def test_parse_email_data_returns_html_links_when_plain_text_present(self):
+        """A text/plain part does not hide the HTML part's link targets."""
+        from email.mime.multipart import MIMEMultipart
+
+        msg = MIMEMultipart("alternative")
+        msg["Subject"] = "Headcount open"
+        msg["From"] = "sender@example.com"
+        msg["To"] = "recipient@example.com"
+        msg["Date"] = email.utils.formatdate()
+        msg.attach(MIMEText("Report headcount.\n\nSIGN IN\n", "plain", "utf-8"))
+        msg.attach(
+            MIMEText(
+                '<p>Report headcount.</p><a href="https://example.com/signin?x=1&amp;y=2">SIGN IN</a>'
+                '<a href="mailto:help@example.com">help</a><a href="#top">top</a>',
+                "html",
+                "utf-8",
+            )
+        )
+
+        client = EmailClient(MagicMock())
+        result = client._parse_email_data(msg.as_bytes())
+
+        assert "SIGN IN" in result["body"]
+        assert "https://" not in result["body"]
+        assert result["links"] == [{"text": "SIGN IN", "url": "https://example.com/signin?x=1&y=2"}]
+
+    def test_parse_email_data_links_empty_without_html(self):
+        """A plain-text-only email returns no links."""
+        msg = MIMEText("Just text, see https://example.com/inline", "plain", "utf-8")
+        msg["Subject"] = "Plain"
+        msg["From"] = "sender@example.com"
+        msg["To"] = "recipient@example.com"
+        msg["Date"] = email.utils.formatdate()
+
+        client = EmailClient(MagicMock())
+        result = client._parse_email_data(msg.as_bytes())
+
+        assert result["links"] == []
+
+    def test_html_links_dedupes_and_skips_unsafe(self):
+        """Link extraction keeps document order, drops unsafe and repeated targets."""
+        html = (
+            '<a href="https://a.example/x">First</a>'
+            '<a href=" https://a.example/x ">Again</a>'
+            '<a href="java&#10;script:alert(1)">bad</a>'
+            '<a href="">empty</a>'
+            '<a href="https://b.example/y"><img alt="logo"></a>'
+        )
+
+        assert _html_links(html) == [
+            {"text": "First", "url": "https://a.example/x"},
+            {"text": "", "url": "https://b.example/y"},
+        ]
+
     def test_parse_email_data_with_attachments(self):
         """Test parsing a real multipart message with an attachment."""
         message = EmailMessage()
@@ -802,7 +1129,7 @@ class TestEmailClient:
         mock_imap._client_task.set_result(None)
         mock_imap.wait_hello_from_server = AsyncMock()
         mock_imap.login = AsyncMock(return_value=MagicMock(result="OK", lines=[]))
-        mock_imap.select = AsyncMock(return_value=("OK", []))
+        mock_imap.select = AsyncMock(return_value=("OK", [b"3 EXISTS"]))
         mock_imap.uid_search = AsyncMock(return_value=("OK", [b"1 2 3"]))
         mock_imap.logout = AsyncMock()
 
@@ -1471,10 +1798,10 @@ class TestBatchFetchSenders:
             return_value=(
                 "OK",
                 [
-                    b"1 FETCH (UID 100 BODY[HEADER.FIELDS (FROM)] {25}",
+                    b"1 FETCH (UID 100 BODY[HEADER.FIELDS (FROM)] {27}",
                     bytearray(b"From: alice@example.com\r\n\r\n"),
                     b")",
-                    b"2 FETCH (UID 101 BODY[HEADER.FIELDS (FROM)] {32}",
+                    b"2 FETCH (UID 101 BODY[HEADER.FIELDS (FROM)] {28}",
                     bytearray(b"From: Bob <bob@evil.com>\r\n\r\n"),
                     b")",
                 ],
@@ -1653,8 +1980,8 @@ class TestSenderFilterCoverage:
         mock_imap.uid.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_batch_fetch_senders_skips_unparseable_header(self, email_client):
-        """A header block that fails to parse is skipped, not added."""
+    async def test_batch_fetch_senders_rejects_unparseable_header(self, email_client):
+        """A returned header block must be parseable."""
         mock_imap = AsyncMock()
         mock_imap.uid = AsyncMock(
             return_value=(
@@ -1662,9 +1989,11 @@ class TestSenderFilterCoverage:
                 [b"1 FETCH (UID 100 BODY[HEADER.FIELDS (FROM)] {1}", bytearray(b"x"), b")"],
             )
         )
-        with patch.object(email_client, "_parse_headers", return_value=None):
-            result = await email_client._batch_fetch_senders(mock_imap, [b"100"])
-        assert result == {}
+        with (
+            patch.object(email_client, "_parse_headers", return_value=None),
+            pytest.raises(MetadataProviderObservationError, match="invalid sender metadata"),
+        ):
+            await email_client._batch_fetch_senders(mock_imap, [b"100"])
 
     @pytest.mark.asyncio
     async def test_batch_fetch_senders_proton_bridge_format(self, email_client):
@@ -1674,7 +2003,7 @@ class TestSenderFilterCoverage:
             return_value=(
                 "OK",
                 [
-                    b"1 FETCH (BODY[HEADER.FIELDS (FROM)] {23}",
+                    b"1 FETCH (BODY[HEADER.FIELDS (FROM)] {25}",
                     bytearray(b"From: bob@example.com\r\n\r\n"),
                     b" UID 200)",
                 ],
@@ -1706,35 +2035,40 @@ class TestSenderFilterCoverage:
         mock_fd.assert_not_called()  # early return before the date fetch
 
     @pytest.mark.asyncio
-    async def test_batch_fetch_senders_non_bytearray_payload_skipped(self, email_client):
-        """An item whose payload is not a bytearray matches neither branch and is skipped."""
+    async def test_batch_fetch_senders_rejects_nonliteral_payload(self, email_client):
+        """An advertised literal must be returned as a bytearray."""
         mock_imap = AsyncMock()
         mock_imap.uid = AsyncMock(
             return_value=("OK", [b"1 FETCH (UID 100 BODY[HEADER.FIELDS (FROM)] {0}", b"not-bytearray", b")"])
         )
-        result = await email_client._batch_fetch_senders(mock_imap, [b"100"])
-        assert result == {}
+        with pytest.raises(MetadataProviderObservationError, match="invalid sender metadata"):
+            await email_client._batch_fetch_senders(mock_imap, [b"100"])
 
     @pytest.mark.asyncio
-    async def test_batch_fetch_senders_proton_missing_uid_skipped(self, email_client):
-        """A trailing-payload item with no UID is skipped."""
+    async def test_batch_fetch_senders_rejects_literal_with_no_uid(self, email_client):
+        """A returned header literal needs a UID before or after it."""
         mock_imap = AsyncMock()
         mock_imap.uid = AsyncMock(
-            return_value=("OK", [b"1 FETCH (BODY[HEADER.FIELDS (FROM)] {x}", bytearray(b"From: a@b.com\r\n\r\n"), b")"])
+            return_value=(
+                "OK",
+                [b"1 FETCH (BODY[HEADER.FIELDS (FROM)] {17}", bytearray(b"From: a@b.com\r\n\r\n"), b")"],
+            )
         )
-        result = await email_client._batch_fetch_senders(mock_imap, [b"100"])
-        assert result == {}
+        with pytest.raises(MetadataProviderObservationError, match="invalid sender metadata"):
+            await email_client._batch_fetch_senders(mock_imap, [b"100"])
 
     @pytest.mark.asyncio
-    async def test_batch_fetch_senders_proton_unparseable_skipped(self, email_client):
-        """A trailing-UID item whose header fails to parse is skipped."""
+    async def test_batch_fetch_senders_rejects_unparseable_header_with_trailing_uid(self, email_client):
+        """A returned header block must be parseable even with a trailing UID."""
         mock_imap = AsyncMock()
         mock_imap.uid = AsyncMock(
             return_value=("OK", [b"1 FETCH (BODY[HEADER.FIELDS (FROM)] {1}", bytearray(b"x"), b" UID 300)"])
         )
-        with patch.object(email_client, "_parse_headers", return_value=None):
-            result = await email_client._batch_fetch_senders(mock_imap, [b"300"])
-        assert result == {}
+        with (
+            patch.object(email_client, "_parse_headers", return_value=None),
+            pytest.raises(MetadataProviderObservationError, match="invalid sender metadata"),
+        ):
+            await email_client._batch_fetch_senders(mock_imap, [b"300"])
 
 
 def _metadata_imap(search_uids: bytes) -> AsyncMock:
