@@ -32,9 +32,7 @@
                                 "title": "Full Name"
                             }
                         },
-                        "required": [
-                            "address"
-                        ],
+                        "required": ["address"],
                         "title": "AllowedFromAddress",
                         "type": "object"
                     },
@@ -47,11 +45,7 @@
                                 "type": "string"
                             },
                             "account_type": {
-                                "enum": [
-                                    "email",
-                                    "provider",
-                                    "unknown"
-                                ],
+                                "enum": ["email", "provider", "unknown"],
                                 "title": "Account Type",
                                 "type": "string"
                             },
@@ -112,9 +106,7 @@
                         "type": "array"
                     }
                 },
-                "required": [
-                    "result"
-                ],
+                "required": ["result"],
                 "title": "list_available_accountsOutput",
                 "type": "object"
             },
@@ -137,9 +129,7 @@
                         "type": "string"
                     }
                 },
-                "required": [
-                    "account_name"
-                ],
+                "required": ["account_name"],
                 "title": "list_email_tagsArguments",
                 "type": "object"
             },
@@ -168,10 +158,7 @@
                                 "type": "boolean"
                             }
                         },
-                        "required": [
-                            "name",
-                            "keyword"
-                        ],
+                        "required": ["name", "keyword"],
                         "title": "ImapKeywordTag",
                         "type": "object"
                     }
@@ -185,9 +172,7 @@
                         "type": "array"
                     }
                 },
-                "required": [
-                    "result"
-                ],
+                "required": ["result"],
                 "title": "list_email_tagsOutput",
                 "type": "object"
             },
@@ -297,10 +282,7 @@
                     "order": {
                         "default": "desc",
                         "description": "Sort matching emails by provider INTERNALDATE: oldest first (`asc`) or newest first (`desc`).",
-                        "enum": [
-                            "asc",
-                            "desc"
-                        ],
+                        "enum": ["asc", "desc"],
                         "title": "Order",
                         "type": "string"
                     },
@@ -412,17 +394,12 @@
                     "tag_match": {
                         "default": "all",
                         "description": "Require all requested tags or at least any one requested tag.",
-                        "enum": [
-                            "all",
-                            "any"
-                        ],
+                        "enum": ["all", "any"],
                         "title": "Tag Match",
                         "type": "string"
                     }
                 },
-                "required": [
-                    "account_name"
-                ],
+                "required": ["account_name"],
                 "title": "list_emails_metadataArguments",
                 "type": "object"
             },
@@ -463,9 +440,7 @@
                                 "title": "Content Type"
                             }
                         },
-                        "required": [
-                            "filename"
-                        ],
+                        "required": ["filename"],
                         "title": "AttachmentInfo",
                         "type": "object"
                     },
@@ -721,10 +696,7 @@
                         "type": "boolean"
                     }
                 },
-                "required": [
-                    "account_name",
-                    "email_ids"
-                ],
+                "required": ["account_name", "email_ids"],
                 "title": "get_emails_contentArguments",
                 "type": "object"
             },
@@ -762,11 +734,7 @@
                                 "type": "string"
                             }
                         },
-                        "required": [
-                            "attachment_id",
-                            "filename",
-                            "mime_type"
-                        ],
+                        "required": ["attachment_id", "filename", "mime_type"],
                         "title": "AttachmentDetail",
                         "type": "object"
                     },
@@ -805,9 +773,7 @@
                                 "title": "Content Type"
                             }
                         },
-                        "required": [
-                            "filename"
-                        ],
+                        "required": ["filename"],
                         "title": "AttachmentInfo",
                         "type": "object"
                     },
@@ -1231,10 +1197,7 @@
                                 "type": "string"
                             }
                         },
-                        "required": [
-                            "name",
-                            "value"
-                        ],
+                        "required": ["name", "value"],
                         "title": "EmailHeaderObservation",
                         "type": "object"
                     },
@@ -1250,10 +1213,7 @@
                                 "type": "string"
                             }
                         },
-                        "required": [
-                            "text",
-                            "url"
-                        ],
+                        "required": ["text", "url"],
                         "title": "EmailLink",
                         "type": "object"
                     }
@@ -1383,9 +1343,7 @@
                         "type": "array"
                     }
                 },
-                "required": [
-                    "result"
-                ],
+                "required": ["result"],
                 "title": "list_allowed_recipientsOutput",
                 "type": "object"
             },
@@ -1415,9 +1373,7 @@
                         "type": "array"
                     }
                 },
-                "required": [
-                    "result"
-                ],
+                "required": ["result"],
                 "title": "list_allowed_sendersOutput",
                 "type": "object"
             },
@@ -1474,10 +1430,7 @@
                                 "title": "Sha256"
                             }
                         },
-                        "required": [
-                            "filename",
-                            "content_base64"
-                        ],
+                        "required": ["filename", "content_base64"],
                         "title": "InlineAttachmentInput",
                         "type": "object"
                     }
@@ -1646,12 +1599,7 @@
                         "title": "From Address"
                     }
                 },
-                "required": [
-                    "account_name",
-                    "recipients",
-                    "subject",
-                    "body"
-                ],
+                "required": ["account_name", "recipients", "subject", "body"],
                 "title": "send_emailArguments",
                 "type": "object"
             },
@@ -1662,9 +1610,7 @@
                         "type": "string"
                     }
                 },
-                "required": [
-                    "result"
-                ],
+                "required": ["result"],
                 "title": "send_emailOutput",
                 "type": "object"
             },
@@ -1775,11 +1721,7 @@
                         "title": "From Address"
                     }
                 },
-                "required": [
-                    "account_name",
-                    "email_id",
-                    "recipients"
-                ],
+                "required": ["account_name", "email_id", "recipients"],
                 "title": "forward_emailArguments",
                 "type": "object"
             },
@@ -1790,9 +1732,7 @@
                         "type": "string"
                     }
                 },
-                "required": [
-                    "result"
-                ],
+                "required": ["result"],
                 "title": "forward_emailOutput",
                 "type": "object"
             },
@@ -1965,12 +1905,7 @@
                         "title": "From Address"
                     }
                 },
-                "required": [
-                    "account_name",
-                    "recipients",
-                    "subject",
-                    "body"
-                ],
+                "required": ["account_name", "recipients", "subject", "body"],
                 "title": "save_to_mailboxArguments",
                 "type": "object"
             },
@@ -1981,9 +1916,7 @@
                         "type": "string"
                     }
                 },
-                "required": [
-                    "result"
-                ],
+                "required": ["result"],
                 "title": "save_to_mailboxOutput",
                 "type": "object"
             },
@@ -2040,10 +1973,7 @@
                                 "title": "Sha256"
                             }
                         },
-                        "required": [
-                            "filename",
-                            "content_base64"
-                        ],
+                        "required": ["filename", "content_base64"],
                         "title": "InlineAttachmentInput",
                         "type": "object"
                     }
@@ -2205,11 +2135,7 @@
                         "title": "From Address"
                     }
                 },
-                "required": [
-                    "account_name",
-                    "subject",
-                    "body"
-                ],
+                "required": ["account_name", "subject", "body"],
                 "title": "save_draftArguments",
                 "type": "object"
             },
@@ -2220,9 +2146,7 @@
                         "type": "string"
                     }
                 },
-                "required": [
-                    "result"
-                ],
+                "required": ["result"],
                 "title": "save_draftOutput",
                 "type": "object"
             },
@@ -2279,10 +2203,7 @@
                                 "title": "Sha256"
                             }
                         },
-                        "required": [
-                            "filename",
-                            "content_base64"
-                        ],
+                        "required": ["filename", "content_base64"],
                         "title": "InlineAttachmentInput",
                         "type": "object"
                     }
@@ -2412,11 +2333,7 @@
                         "title": "From Address"
                     }
                 },
-                "required": [
-                    "account_name",
-                    "email_id",
-                    "body"
-                ],
+                "required": ["account_name", "email_id", "body"],
                 "title": "reply_emailArguments",
                 "type": "object"
             },
@@ -2427,9 +2344,7 @@
                         "type": "string"
                     }
                 },
-                "required": [
-                    "result"
-                ],
+                "required": ["result"],
                 "title": "reply_emailOutput",
                 "type": "object"
             },
@@ -2466,10 +2381,7 @@
                         "type": "string"
                     }
                 },
-                "required": [
-                    "account_name",
-                    "email_id"
-                ],
+                "required": ["account_name", "email_id"],
                 "title": "send_draftArguments",
                 "type": "object"
             },
@@ -2480,9 +2392,7 @@
                         "type": "string"
                     }
                 },
-                "required": [
-                    "result"
-                ],
+                "required": ["result"],
                 "title": "send_draftOutput",
                 "type": "object"
             },
@@ -2524,10 +2434,7 @@
                         "type": "string"
                     }
                 },
-                "required": [
-                    "account_name",
-                    "email_ids"
-                ],
+                "required": ["account_name", "email_ids"],
                 "title": "delete_emailsArguments",
                 "type": "object"
             },
@@ -2538,9 +2445,7 @@
                         "type": "string"
                     }
                 },
-                "required": [
-                    "result"
-                ],
+                "required": ["result"],
                 "title": "delete_emailsOutput",
                 "type": "object"
             },
@@ -2576,10 +2481,7 @@
                     },
                     "operation": {
                         "description": "Whether to add or remove every supplied flag.",
-                        "enum": [
-                            "add",
-                            "remove"
-                        ],
+                        "enum": ["add", "remove"],
                         "title": "Operation",
                         "type": "string"
                     },
@@ -2607,12 +2509,7 @@
                         "type": "string"
                     }
                 },
-                "required": [
-                    "account_name",
-                    "email_ids",
-                    "operation",
-                    "flags"
-                ],
+                "required": ["account_name", "email_ids", "operation", "flags"],
                 "title": "set_email_flagsArguments",
                 "type": "object"
             },
@@ -2623,9 +2520,7 @@
                         "type": "string"
                     }
                 },
-                "required": [
-                    "result"
-                ],
+                "required": ["result"],
                 "title": "set_email_flagsOutput",
                 "type": "object"
             },
@@ -2661,10 +2556,7 @@
                     },
                     "operation": {
                         "description": "Whether to add or remove every supplied semantic tag.",
-                        "enum": [
-                            "add",
-                            "remove"
-                        ],
+                        "enum": ["add", "remove"],
                         "title": "Operation",
                         "type": "string"
                     },
@@ -2687,12 +2579,7 @@
                         "type": "string"
                     }
                 },
-                "required": [
-                    "account_name",
-                    "email_ids",
-                    "operation",
-                    "tags"
-                ],
+                "required": ["account_name", "email_ids", "operation", "tags"],
                 "title": "set_email_tagsArguments",
                 "type": "object"
             },
@@ -2703,9 +2590,7 @@
                         "type": "string"
                     }
                 },
-                "required": [
-                    "result"
-                ],
+                "required": ["result"],
                 "title": "set_email_tagsOutput",
                 "type": "object"
             },
@@ -2747,10 +2632,7 @@
                         "type": "string"
                     }
                 },
-                "required": [
-                    "account_name",
-                    "email_ids"
-                ],
+                "required": ["account_name", "email_ids"],
                 "title": "mark_emails_as_readArguments",
                 "type": "object"
             },
@@ -2761,9 +2643,7 @@
                         "type": "string"
                     }
                 },
-                "required": [
-                    "result"
-                ],
+                "required": ["result"],
                 "title": "mark_emails_as_readOutput",
                 "type": "object"
             },
@@ -2833,10 +2713,7 @@
                         "title": "Destination Role"
                     }
                 },
-                "required": [
-                    "account_name",
-                    "email_ids"
-                ],
+                "required": ["account_name", "email_ids"],
                 "title": "move_emailsArguments",
                 "type": "object"
             },
@@ -2847,9 +2724,7 @@
                         "type": "string"
                     }
                 },
-                "required": [
-                    "result"
-                ],
+                "required": ["result"],
                 "title": "move_emailsOutput",
                 "type": "object"
             },
@@ -2891,10 +2766,7 @@
                         "type": "string"
                     }
                 },
-                "required": [
-                    "account_name",
-                    "email_ids"
-                ],
+                "required": ["account_name", "email_ids"],
                 "title": "archive_emailsArguments",
                 "type": "object"
             },
@@ -2905,9 +2777,7 @@
                         "type": "string"
                     }
                 },
-                "required": [
-                    "result"
-                ],
+                "required": ["result"],
                 "title": "archive_emailsOutput",
                 "type": "object"
             },
@@ -2944,9 +2814,7 @@
                         "type": "string"
                     }
                 },
-                "required": [
-                    "account_name"
-                ],
+                "required": ["account_name"],
                 "title": "list_mailboxesArguments",
                 "type": "object"
             },
@@ -2971,11 +2839,7 @@
                                 "type": "array"
                             }
                         },
-                        "required": [
-                            "name",
-                            "delimiter",
-                            "flags"
-                        ],
+                        "required": ["name", "delimiter", "flags"],
                         "title": "MailboxInfo",
                         "type": "object"
                     }
@@ -2989,9 +2853,7 @@
                         "type": "array"
                     }
                 },
-                "required": [
-                    "result"
-                ],
+                "required": ["result"],
                 "title": "list_mailboxesOutput",
                 "type": "object"
             },
@@ -3021,10 +2883,7 @@
                         "type": "string"
                     }
                 },
-                "required": [
-                    "account_name",
-                    "mailbox"
-                ],
+                "required": ["account_name", "mailbox"],
                 "title": "create_mailboxArguments",
                 "type": "object"
             },
@@ -3038,11 +2897,7 @@
                     },
                     "status": {
                         "description": "created: CREATE succeeded; already_exists: no change; unknown: the effect may have happened.",
-                        "enum": [
-                            "created",
-                            "already_exists",
-                            "unknown"
-                        ],
+                        "enum": ["created", "already_exists", "unknown"],
                         "title": "Status",
                         "type": "string"
                     },
@@ -3052,11 +2907,7 @@
                         "type": "boolean"
                     }
                 },
-                "required": [
-                    "mailbox",
-                    "status",
-                    "reconciliation_needed"
-                ],
+                "required": ["mailbox", "status", "reconciliation_needed"],
                 "title": "CreateMailboxResult",
                 "type": "object"
             },
@@ -3114,11 +2965,7 @@
                         "title": "Attachment Id"
                     }
                 },
-                "required": [
-                    "account_name",
-                    "email_id",
-                    "attachment_name"
-                ],
+                "required": ["account_name", "email_id", "attachment_name"],
                 "title": "get_attachment_contentArguments",
                 "type": "object"
             },
@@ -3163,12 +3010,7 @@
                     "format": {
                         "default": "auto",
                         "description": "auto extracts text when possible; text pages it; base64 returns raw chunks; info is metadata only.",
-                        "enum": [
-                            "auto",
-                            "text",
-                            "base64",
-                            "info"
-                        ],
+                        "enum": ["auto", "text", "base64", "info"],
                         "title": "Format",
                         "type": "string"
                     },
@@ -3195,11 +3037,7 @@
                         "title": "Length"
                     }
                 },
-                "required": [
-                    "account_name",
-                    "email_id",
-                    "attachment_name"
-                ],
+                "required": ["account_name", "email_id", "attachment_name"],
                 "title": "read_attachmentArguments",
                 "type": "object"
             },
@@ -3270,11 +3108,7 @@
                         "title": "Attachment Id"
                     }
                 },
-                "required": [
-                    "account_name",
-                    "email_id",
-                    "attachment_name"
-                ],
+                "required": ["account_name", "email_id", "attachment_name"],
                 "title": "download_attachmentArguments",
                 "type": "object"
             },
