@@ -2221,7 +2221,10 @@ async def test_pgp_read_and_ciphertext_forward_over_stdio(tmp_path: Path, mode, 
             ):
                 await session.initialize()
                 metadata = await _metadata_for_subject(session, "alice", subject)
-                assert metadata["attachments"] == []
+                # This fork fills metadata attachments from IMAP BODYSTRUCTURE: the PGP/MIME
+                # envelope exposes its ciphertext part (encrypted.asc) even when decryption is
+                # disabled, so the attached filename is listed before reading the content.
+                assert metadata["attachments"] == ["encrypted.asc"]
                 uid = metadata["email_id"]
                 result = await _call_tool(session, "get_emails_content", {"account_name": "alice", "email_ids": [uid]})
                 item = result["emails"][0]
